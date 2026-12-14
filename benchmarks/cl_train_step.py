@@ -1,13 +1,15 @@
-"""One small training step end to end: NumPy vs OpenCL (matmul + softmax enabled).
+"""One small training step end to end: NumPy vs OpenCL.
 
-Usage:  python benchmarks/cl_train_step.py [--batches 8,32] [--steps 10]
+Usage:  python benchmarks/cl_train_step.py [--batches 8,32,128] [--steps 10]
+                                           [--ops all | matmul,softmax]
 
 Model: a 2-layer nami-lm-sized transformer (d_model 96, 6 heads, d_ff 256,
-seq 64, vocab 4125), float32, AdamW, cross-entropy. One step = forward +
-backward + optimizer update, timed wall-clock (median over --steps after
-2 warm-up steps). The CL run puts every parameter on the device with
-model.to("cl"); every op without a CL kernel falls back to NumPy, and the
-transfers this causes are counted and printed per step.
+seq 64, vocab 4125), float32, AdamW, grad clipping at 1.0, cross-entropy.
+One step = forward + backward + clip + optimizer update + reading the loss
+as a float, timed wall-clock (median over --steps after 5 warm-up steps).
+The CL run puts every parameter on the device with model.to("cl"); an op
+without an enabled CL kernel falls back to NumPy, and the transfers are
+counted and printed per step.
 """
 import argparse
 import os
@@ -55,7 +57,12 @@ def cpu_load_percent():
         return None
 
 
+WARMUP = 5   # the first CL steps fill the memory pool and wake the GPU up
+
+
 def run(device, batch, steps):
+    if device == "cl":
+        ng.cl.get_device().pool.free_held()   # start every CL run from an empty pool
     np.random.seed(0)
     model = TinyLM()
     if device == "cl":
@@ -64,20 +71,19 @@ def run(device, batch, steps):
     rng = np.random.default_rng(0)
     ids = rng.integers(0, V, size=(batch, T + 1))
     times, losses = [], []
-    for i in range(steps + 2):
-        if i == 2:
+    for i in range(steps + WARMUP):
+        if i == WARMUP:
             ng.cl.reset_stats()
         t0 = time.perf_counter()
         opt.zero_grad()
         logits = model(ids[:, :-1])
         loss = nn.cross_entropy(logits, ids[:, 1:])
         loss.backward()
+        nn.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
-        if device == "cl":
-            ng.cl.finish()
+        losses.append(float(loss.data))      # on CL: the one download per step
         dt = time.perf_counter() - t0
-        losses.append(float(loss.data))
-        if i >= 2:
+        if i >= WARMUP:
             times.append(dt)
     s = ng.cl.stats()
     per = {k: s[k] / steps for k in ("uploads", "downloads", "bytes_up", "bytes_down")}
@@ -87,15 +93,17 @@ def run(device, batch, steps):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--batches", default="8,32")
+    ap.add_argument("--batches", default="8,32,128")
     ap.add_argument("--steps", type=int, default=10)
+    ap.add_argument("--ops", default="all")
     args = ap.parse_args()
 
     ng.set_default_dtype(np.float32)
     warnings.simplefilter("ignore")              # fallbacks are counted below
     print(f"device: {ng.cl.get_device()}")
     print(f"CPU load before: {cpu_load_percent()}%")
-    ng.cl.enable(ops=["matmul", "softmax"])
+    ng.cl.enable("all" if args.ops == "all" else args.ops.split(","))
+    print(f"CL ops enabled: {args.ops}")
     print("| batch | cpu ms/step | cl ms/step | cl/cpu | uploads/step | downloads/step "
           "| MB up+down/step | NumPy fallbacks/step | loss diff (step 1..n) |")
     print("|---|---|---|---|---|---|---|---|---|")
