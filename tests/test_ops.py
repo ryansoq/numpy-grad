@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from numpy_grad import Tensor
+from numpy_grad import Tensor, set_default_dtype
 
 
 def numerical_grad(f, x: np.ndarray, eps: float = 1e-6) -> np.ndarray:
@@ -24,7 +24,19 @@ def numerical_grad(f, x: np.ndarray, eps: float = 1e-6) -> np.ndarray:
 
 
 def gradcheck(make_expr, *shapes, atol=1e-5, seed=0):
-    """make_expr(*ndarrays) -> Tensor scalar. Verifies grad via central diff."""
+    """make_expr(*ndarrays) -> Tensor scalar. Verifies grad via central diff.
+
+    Always runs in float64 (central differences need it), whatever the
+    global default dtype is.
+    """
+    prev = set_default_dtype(np.float64)
+    try:
+        _gradcheck(make_expr, *shapes, atol=atol, seed=seed)
+    finally:
+        set_default_dtype(prev)
+
+
+def _gradcheck(make_expr, *shapes, atol, seed):
     rng = np.random.default_rng(seed)
     arrays = [rng.standard_normal(s) for s in shapes]
 

@@ -14,10 +14,15 @@ Quickstart:
     y = (x @ W).relu().sum()
     y.backward()
     print(W.grad.shape)  # (4, 2)
+
+float32 (default is float64):
+
+    import numpy_grad
+    numpy_grad.set_default_dtype(np.float32)  # before building the model
 """
 
-from .tensor import Tensor
+from .tensor import Tensor, get_default_dtype, set_default_dtype
 from . import nn
 
-__all__ = ["Tensor", "nn"]
+__all__ = ["Tensor", "nn", "get_default_dtype", "set_default_dtype"]
 __version__ = "0.1.0"

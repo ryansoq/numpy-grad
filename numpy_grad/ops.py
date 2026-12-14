@@ -214,7 +214,7 @@ def sqrt(a: Tensor) -> Tensor:
 def gelu(a: Tensor) -> Tensor:
     """GELU(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))"""
     x = a.data
-    c = np.sqrt(2.0 / np.pi)
+    c = float(np.sqrt(2.0 / np.pi))  # python float: keeps float32 inputs float32
     inner = c * (x + 0.044715 * x ** 3)
     t = np.tanh(inner)
     out = Tensor(0.5 * x * (1 + t), _parents=(a,))

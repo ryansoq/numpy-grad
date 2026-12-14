@@ -4,6 +4,24 @@ from __future__ import annotations
 
 import numpy as np
 
+# Global default float dtype. Every Tensor's data is stored in this dtype.
+# float64 keeps the original behaviour (and is what gradcheck needs);
+# float32 halves memory and roughly doubles BLAS throughput for training.
+_default_dtype = np.float64
+
+
+def set_default_dtype(dtype):
+    """Set the dtype new Tensors are created with. Returns the previous one."""
+    global _default_dtype
+    dtype = np.dtype(dtype).type
+    assert dtype in (np.float32, np.float64), "only float32 / float64"
+    prev, _default_dtype = _default_dtype, dtype
+    return prev
+
+
+def get_default_dtype():
+    return _default_dtype
+
 
 def _unbroadcast(grad: np.ndarray, shape: tuple) -> np.ndarray:
     """Sum grad along broadcasted axes so it matches `shape`."""
@@ -19,7 +37,7 @@ class Tensor:
     __slots__ = ("data", "grad", "_parents", "_backward", "requires_grad")
 
     def __init__(self, data, requires_grad: bool = False, _parents=()):
-        self.data = np.asarray(data, dtype=np.float64)
+        self.data = np.asarray(data, dtype=_default_dtype)
         self.grad: np.ndarray | None = None
         self._parents = _parents
         self._backward = lambda: None
