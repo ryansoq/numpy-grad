@@ -37,6 +37,24 @@ class Module:
         for p in self.parameters():
             p.grad = None
 
+    def train(self, mode: bool = True):
+        """Set training mode on this module and every sub-module (only
+        Dropout behaves differently). Returns self."""
+        def walk(obj):
+            if isinstance(obj, Module):
+                obj.training = mode
+                for v in obj.__dict__.values():
+                    walk(v)
+            elif isinstance(obj, (list, tuple)):
+                for v in obj:
+                    walk(v)
+
+        walk(self)
+        return self
+
+    def eval(self):
+        return self.train(False)
+
     def __call__(self, *args, **kwargs):
         return self.forward(*args, **kwargs)
 
@@ -64,6 +82,18 @@ class Sequential(Module):
         for layer in self.layers:
             x = layer(x) if callable(layer) else layer.forward(x)
         return x
+
+
+class Dropout(Module):
+    """Inverted dropout. Active in training mode (the default); identity
+    after .eval(). Switch with model.train() / model.eval()."""
+
+    def __init__(self, p: float = 0.1):
+        self.p = p
+        self.training = True
+
+    def forward(self, x: Tensor) -> Tensor:
+        return ops.dropout(x, self.p) if self.training else x
 
 
 class ReLU(Module):

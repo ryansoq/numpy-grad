@@ -314,3 +314,21 @@ def masked_fill(a: Tensor, mask: np.ndarray, value: float) -> Tensor:
 
     out._backward = _bw
     return out
+
+
+def dropout(a: Tensor, p: float) -> Tensor:
+    """Inverted dropout: zero each element with prob p, scale survivors by
+    1/(1-p) so the expected value is unchanged and eval needs no rescale.
+    Uses np.random, so np.random.seed makes it reproducible."""
+    assert 0.0 <= p < 1.0, "dropout p must be in [0, 1)"
+    if p == 0.0:
+        return a
+    keep = (np.random.random_sample(a.shape) >= p).astype(a.data.dtype)
+    keep /= (1.0 - p)
+    out = Tensor(a.data * keep, _parents=(a,))
+
+    def _bw():
+        _accum(a, out.grad * keep)
+
+    out._backward = _bw
+    return out
