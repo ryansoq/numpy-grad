@@ -18,6 +18,8 @@ Two separate questions, on purpose:
 from __future__ import annotations
 
 import functools
+import os
+import sys
 import warnings
 
 from . import device
@@ -85,9 +87,13 @@ def _fallback(name, why, np_op, args, kwargs):
     fb[name] = fb.get(name, 0) + 1
     if name not in _warned:
         _warned.add(name)
-        warnings.warn(f"numpy_grad.cl: {name!r} runs on NumPy ({why}); its device "
-                      f"inputs are copied to the host. Count: ng.cl.stats()",
-                      stacklevel=3)
+        msg = (f"numpy_grad.cl: {name!r} runs on NumPy ({why}); its device "
+               f"inputs are copied to the host. Count: ng.cl.stats()")
+        if sys.version_info >= (3, 12):   # point at the user's line, not ours
+            pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            warnings.warn(msg, skip_file_prefixes=(pkg,))
+        else:
+            warnings.warn(msg, stacklevel=3)
     args = [transfer(x, "cpu") if _on_cl(x) else x for x in args]
     kwargs = {k: transfer(v, "cpu") if _on_cl(v) else v for k, v in kwargs.items()}
     return np_op(*args, **kwargs)
