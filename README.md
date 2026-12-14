@@ -151,6 +151,20 @@ Each registers a `_backward` closure during forward. `Tensor.backward()` walks
 the topo-sorted graph in reverse and accumulates `grad`. Broadcast dimensions
 are auto-reduced via `_unbroadcast`.
 
+## Optional OpenCL backend
+
+`numpy_grad.cl` runs `matmul` and `softmax` (forward and backward) on an OpenCL
+GPU, switched on per op, with tensors kept on the device between ops. NumPy
+stays the default and the reference; without `pyopencl` nothing changes.
+
+```python
+ng.cl.enable(ops=["matmul", "softmax"]); model.to("cl"); x = x.to("cl")
+print(ng.cl.stats())   # every host<->device copy and NumPy fallback, counted
+```
+
+Step-by-step tutorial (繁體中文): **[README_CL.md](README_CL.md)**.
+Example: `examples/mlp_cl.py`. Benchmarks: `benchmarks/opencl.md`, `benchmarks/cl_train_step.py`.
+
 ## Tests
 
 ```bash
@@ -161,6 +175,8 @@ python3 -m pytest tests/ -v
 - per-op gradcheck vs central-difference numerical derivative
 - micrograd canonical convergence (g ≈ 24.7041)
 - end-to-end MLP fit on `y = sin(x)`
+- OpenCL ops vs the NumPy reference, forward and gradients (`tests/test_cl.py`,
+  skipped when `pyopencl` or an OpenCL device is absent)
 
 ## Authors
 
