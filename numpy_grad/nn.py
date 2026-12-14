@@ -167,8 +167,16 @@ class SwiGLU(Module):
 
 
 def clip_grad_norm_(params, max_norm: float) -> float:
-    """Global gradient clipping (in place). Returns the pre-clip total norm."""
+    """Global gradient clipping (in place). Returns the pre-clip total norm.
+
+    With OpenCL gradients the whole computation stays on the device and the
+    norm comes back as a device scalar: float(norm) copies it (one download)."""
     grads = [p.grad for p in params if p.grad is not None]
+    on_cl = [hasattr(g, "is_device_array") for g in grads]
+    if any(on_cl):
+        assert all(on_cl), "clip_grad_norm_: gradients are split between cpu and cl"
+        from .cl.ops_cl import clip_grad_norm
+        return clip_grad_norm(grads, max_norm)
     total = float(np.sqrt(sum((g * g).sum() for g in grads)))
     if total > max_norm:
         scale = max_norm / (total + 1e-8)
@@ -307,21 +315,26 @@ class AdamW:
         self.eps = eps
         self.wd = weight_decay
         self.t = 0
-        # moment buffers live on the host (an OpenCL AdamW kernel is future work)
-        self.m = [np.zeros(p.shape, np.float32 if p.device == "cl" else p.data.dtype)
-                  for p in self.params]
-        self.v = [np.zeros_like(m) for m in self.m]
+        # moment buffers live where the parameter lives
+        self.m = [self._zeros_like(p) for p in self.params]
+        self.v = [self._zeros_like(p) for p in self.params]
+
+    @staticmethod
+    def _zeros_like(p):
+        if p.device == "cl":
+            from .cl import device as _dev
+            return _dev.zeros(p.shape)
+        return np.zeros_like(p.data)
 
     def step(self):
         self.t += 1
         for i, p in enumerate(self.params):
             if p.grad is None:
                 continue
-            on_cl = p.device == "cl"
-            # OpenCL parameter: no AdamW kernel yet, so copy param and grad to
-            # the host, update there, copy back. Explicit and counted (ng.cl.stats()).
-            data = p.data.to_host() if on_cl else p.data
-            grad = p.grad.to_host() if hasattr(p.grad, "to_host") else p.grad
+            if p.device == "cl":
+                self._step_cl(i, p)
+                continue
+            data, grad = p.data, p.grad
             if self.wd:
                 data -= self.lr * self.wd * data
             self.m[i] = self.b1 * self.m[i] + (1 - self.b1) * grad
@@ -329,9 +342,17 @@ class AdamW:
             m_hat = self.m[i] / (1 - self.b1 ** self.t)
             v_hat = self.v[i] / (1 - self.b2 ** self.t)
             data -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
-            if on_cl:
-                from .cl import device as _dev
-                p.data = _dev.upload(data)
+
+    def _step_cl(self, i, p):
+        """Same update as above, as one fused kernel per parameter (optim.cl)."""
+        from .cl import device as _dev
+        from .cl.ops_cl import adamw_step
+        if not _dev.is_device_array(self.m[i]):
+            # the model was moved after this optimizer was made: move the state once
+            self.m[i], self.v[i] = _dev.upload(self.m[i]), _dev.upload(self.v[i])
+        g = p.grad if _dev.is_device_array(p.grad) else _dev.upload(p.grad)
+        adamw_step(p.data, g, self.m[i], self.v[i], self.lr, self.b1, self.b2,
+                   self.eps, self.wd, self.t)
 
     def zero_grad(self):
         for p in self.params:
