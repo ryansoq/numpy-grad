@@ -24,7 +24,13 @@ import warnings
 
 from . import device
 
-IMPLEMENTED = ("matmul", "softmax")     # ops that have a CL kernel in ops_cl.py
+# ops that have a CL version in ops_cl.py (kept equal to ops_cl.OPS by a test;
+# written out here so importing numpy_grad never imports ops_cl)
+IMPLEMENTED = (
+    "add", "sub", "mul", "div", "neg", "pow_scalar", "exp", "log", "sqrt",
+    "relu", "gelu", "silu", "reshape", "transpose", "sum", "mean",
+    "matmul", "softmax", "layer_norm", "embedding", "masked_fill", "cross_entropy",
+)
 _enabled: set[str] = set()
 _warned: set[str] = set()
 
@@ -67,7 +73,7 @@ def on_device(name: str):
                 return np_op(*args, **kwargs)
             if name in _enabled:                                       # rule 3
                 from . import ops_cl
-                out = getattr(ops_cl, name)(*args, **kwargs)
+                out = ops_cl.OPS[name](*args, **kwargs)
                 if out is not NotImplemented:
                     return out
                 why = "this shape/axis has no CL kernel"
