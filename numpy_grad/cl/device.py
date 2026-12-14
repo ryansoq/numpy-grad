@@ -7,9 +7,9 @@ Read this file top to bottom:
   1. get_device()  picks a platform + device, makes a Context and a CommandQueue,
                    compiles the .cl files in kernels/.
   2. ClArray       a float32 buffer on the device plus its shape. That is all.
-  3. upload() / ClArray.to_host()
-                   the only two places bytes cross between host and device.
-                   Both are counted in STATS, so you can see every copy.
+  3. upload() / upload_int() / constant() / ClArray.to_host()
+                   the only places bytes cross between host and device.
+                   All are counted in STATS, so you can see every copy.
 """
 
 from __future__ import annotations
@@ -71,6 +71,12 @@ class Device:
         self.ctx = cl.Context([self.device])
         # 4. queue: we put work (kernel launches, copies) on it; it runs in order.
         self.queue = cl.CommandQueue(self.ctx)
+        # A training step makes hundreds of temporary arrays. Asking the driver
+        # for fresh memory each time is slow, so a pool keeps freed buffers and
+        # hands them out again. (Safe with one in-order queue: a reused buffer
+        # is only written by kernels queued after the ones that read it.)
+        import pyopencl.tools
+        self.pool = cl.tools.MemoryPool(cl.tools.ImmediateAllocator(self.queue))
 
         # 5. program: compile all .cl files once (the driver caches the binary).
         src = "\n".join(p.read_text(encoding="utf-8")
@@ -83,11 +89,33 @@ class Device:
         i32, f32 = np.int32, np.float32
         self.k = {}
         for name, types in {
+            # matmul.cl, softmax.cl
             "matmul":       [None, None, None, i32, i32, i32, i32, i32],
             "softmax_fwd":  [None, None, i32],
             "softmax_bwd":  [None, None, None, i32],
+            # elementwise.cl
             "axpby":        [None, f32, None, f32, None, i32],
             "fill":         [None, f32, i32],
+            "binary":       [i32, None, None, None, i32] + [i32] * 11,
+            "unary":        [i32, None, None, i32, f32],
+            "unary_bwd":    [i32, None, None, None, i32, f32],
+            "masked_fill":  [None, None, None, i32, f32] + [i32] * 7,
+            # reduce.cl
+            "sum_to":       [None, None] + [i32] * 8,
+            # layernorm.cl
+            "layernorm_fwd": [None] * 6 + [i32, f32, i32],
+            "layernorm_bwd": [None] * 7 + [i32],
+            # embedding.cl
+            "embedding_fwd": [None, None, None, i32, i32],
+            "embedding_bwd": [None, None, None, i32, i32],
+            # loss.cl
+            "cross_entropy_fwd": [None, None, None, None, i32],
+            "cross_entropy_bwd": [None] * 5 + [i32, i32, f32],
+            # optim.cl
+            "adamw":        [None] * 4 + [i32] + [f32] * 7,
+            "sumsq":        [None, None, i32, i32],
+            "clip_coef":    [None, None, None, i32, f32],
+            "scale_by":     [None, None, i32],
         }.items():
             kern = cl.Kernel(self.program, name)
             kern.set_scalar_arg_dtypes(types)
@@ -130,9 +158,8 @@ class ClArray:
         self.shape = tuple(int(s) for s in shape)
         self.size = int(np.prod(self.shape))
         if buffer is None:
-            # OpenCL refuses 0-byte buffers; allocate at least one float.
-            buffer = dev.cl.Buffer(dev.ctx, dev.cl.mem_flags.READ_WRITE,
-                                   max(self.size, 1) * 4)
+            # from the pool; OpenCL refuses 0-byte buffers, so at least one float
+            buffer = dev.pool.allocate(max(self.size, 1) * 4)
         self.buffer = buffer
 
     # --- what Tensor and autograd need ---
@@ -164,6 +191,11 @@ class ClArray:
         STATS["downloads"] += 1
         STATS["bytes_down"] += out.nbytes
         return out
+
+    def __float__(self):
+        """float(loss.data): copies ONE number to the host (counted)."""
+        assert self.size == 1, "float() needs a single element"
+        return float(self.to_host().reshape(-1)[0])
 
     def __array__(self, *args, **kwargs):
         # NumPy would otherwise copy silently. Make every copy explicit.
@@ -233,6 +265,44 @@ def upload(a) -> ClArray:
     STATS["uploads"] += 1
     STATS["bytes_up"] += a.nbytes
     return out
+
+
+class IntBuffer:
+    """int32 indices on the device (token ids, targets). Not a ClArray:
+    autograd never sees it, kernels only read it."""
+
+    def __init__(self, a):
+        a = np.ascontiguousarray(a, dtype=np.int32)
+        dev = get_device()
+        self.shape, self.size = a.shape, a.size
+        self.buffer = dev.pool.allocate(max(a.size, 1) * 4)
+        if a.size:
+            dev.cl.enqueue_copy(dev.queue, self.buffer, a)
+        STATS["uploads"] += 1
+        STATS["bytes_up"] += a.nbytes
+
+
+def upload_int(a) -> IntBuffer:
+    """Copy integer indices host -> device as int32. Counted as an upload."""
+    return IntBuffer(a)
+
+
+_constants: dict = {}
+
+
+def constant(a) -> ClArray:
+    """Upload a constant array (like the causal mask) once and reuse it.
+
+    The model rebuilds its mask with np.triu(...) on every forward pass; the
+    cache is keyed by the array's shape and bytes, so the same mask is uploaded
+    (and counted) only the first time. Only for small, truly constant arrays."""
+    a = np.ascontiguousarray(a, dtype=np.float32)
+    key = (a.shape, a.tobytes())
+    if key not in _constants:
+        if len(_constants) > 64:          # don't grow without bound
+            _constants.clear()
+        _constants[key] = upload(a)
+    return _constants[key]
 
 
 def zeros(shape) -> ClArray:
