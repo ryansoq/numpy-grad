@@ -1,4 +1,4 @@
-"""Train a small MLP classifier with matmul + softmax on OpenCL.
+"""Train a small MLP classifier entirely on OpenCL.
 
 Run: python examples/mlp_cl.py      (needs `pip install pyopencl` and a GPU driver)
 
@@ -32,35 +32,31 @@ def main():
     ng.set_default_dtype(np.float32)              # the CL kernels are float32
     np.random.seed(0)
     x_np, y_np = spirals()
-    onehot = Tensor(np.eye(3)[y_np])              # stays on the host
-
-    # The last layer has no bias, so its matmul output goes straight into
-    # softmax on the device. (A bias add has no CL kernel yet: it would bring
-    # the logits back to the host first.)
-    model = Sequential(Linear(2, 64), ReLU(), Linear(64, 3, bias=False))
+    model = Sequential(Linear(2, 64), ReLU(), Linear(64, 3))
 
     if DEVICE == "cl":
         print("device:", ng.cl.get_device())
-        ng.cl.enable(ops=["matmul", "softmax"])   # 1. which kernels may run
+        ng.cl.enable("all")                       # 1. which kernels may run
         model.to("cl")                            # 2. where the weights live
-    x = Tensor(x_np).to(DEVICE)                   # 3. where the input lives
+    x = Tensor(x_np).to(DEVICE)                   # 3. where the data lives (uploaded once)
+    onehot = Tensor(np.eye(3)[y_np]).to(DEVICE)
 
     opt = SGD(model.parameters(), lr=1.0)
     warnings.simplefilter("once")                 # show each fallback warning once
     for step in range(301):
         opt.zero_grad()
-        probs = model(x).softmax()                # on CL: matmul -> softmax
-        # negative log-likelihood, computed on the host: one explicit copy
-        nll = -((probs.to("cpu") * onehot).sum(axis=-1) + 1e-9).log().mean()
-        nll.backward()
-        opt.step()                                # SGD runs on the device too
+        probs = model(x).softmax()                # matmul, + bias, relu, softmax: all CL
+        nll = -((probs * onehot).sum(axis=-1) + 1e-9).log().mean()   # still on the device
+        nll.backward()                            # every backward kernel on the device too
+        opt.step()                                # SGD: p -= lr * grad, on the device
         if step % 50 == 0:
             acc = (probs.to("cpu").data.argmax(-1) == y_np).mean()
             print(f"step {step:3d}  loss {float(nll.data):.4f}  acc {acc:.2f}")
         if step == 0 and DEVICE == "cl":
-            ng.cl.reset_stats()                   # count one steady-state step
+            ng.cl.reset_stats()                   # count steps 1..300
 
     if DEVICE == "cl":
+        # only the printing above copies anything: loss + probs, 6 times
         print("copies over the last 300 steps:", ng.cl.stats())
 
 
