@@ -153,12 +153,16 @@ are auto-reduced via `_unbroadcast`.
 
 ## Optional OpenCL backend
 
-`numpy_grad.cl` runs `matmul` and `softmax` (forward and backward) on an OpenCL
-GPU, switched on per op, with tensors kept on the device between ops. NumPy
-stays the default and the reference; without `pyopencl` nothing changes.
+`numpy_grad.cl` runs every op a transformer training step needs (matmul,
+softmax, broadcasting elementwise ops, sum/mean, layer_norm, gelu/silu,
+embedding, masked_fill, cross_entropy, AdamW and grad clipping; forward and
+backward) on an OpenCL GPU, switched on per op, with tensors kept on the
+device between ops. A nami-lm-sized step uploads only the token ids and
+targets and downloads only the loss, 9-17x faster than NumPy on an RX 6600 XT.
+NumPy stays the default and the reference; without `pyopencl` nothing changes.
 
 ```python
-ng.cl.enable(ops=["matmul", "softmax"]); model.to("cl"); x = x.to("cl")
+ng.cl.enable("all"); model.to("cl")       # or enable(ops=["matmul", ...])
 print(ng.cl.stats())   # every host<->device copy and NumPy fallback, counted
 ```
 

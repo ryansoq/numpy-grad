@@ -2,6 +2,9 @@
 
 這份文件帶你讀懂 `numpy_grad/cl/`：怎麼把 matmul 和 softmax 搬到顯示卡上跑，
 以及為什麼「資料放在哪裡」比「kernel 有多快」更重要。
+第二輪（第 10 節）把 transformer 訓練步驟用到的每個 op 都寫成 kernel：
+整個步驟留在顯示卡上，每步只上傳 token ids 和 targets、只讀回一個 loss，
+nami-lm 大小的模型比 CPU 快 9–17 倍。
 
 NumPy 版本（`numpy_grad/ops.py`）永遠是預設值，也是正確答案的標準。
 OpenCL 是選用的：沒有安裝 pyopencl 時，`import numpy_grad` 一樣能用，
@@ -18,7 +21,8 @@ OpenCL 是選用的：沒有安裝 pyopencl 時，`import numpy_grad` 一樣能�
 7. [為什麼每次呼叫都搬資料會很慢](#7-為什麼每次呼叫都搬資料會很慢)
 8. [自己加一個新的 op](#8-自己加一個新的-op)
 9. [端到端小例子：在 CL 上訓練一個 MLP](#9-端到端小例子在-cl-上訓練一個-mlp)
-10. [目前的限制與下一步](#10-目前的限制與下一步)
+10. [第二輪：讓整個訓練步驟留在裝置上（每個新 kernel 一小節）](#10-第二輪讓整個訓練步驟留在裝置上)
+11. [目前的限制與下一步](#11-目前的限制與下一步)
 
 ---
 
@@ -50,7 +54,7 @@ import numpy_grad as ng
 from numpy_grad import Tensor
 
 ng.set_default_dtype(np.float32)            # CL kernel 只做 float32
-ng.cl.enable(ops=["matmul", "softmax"])     # 1. 哪些 op 可以用 CL kernel
+ng.cl.enable(ops=["matmul", "softmax"])     # 1. 哪些 op 可以用 CL kernel（或 ng.cl.enable("all")）
 W = Tensor(np.random.randn(4, 3), requires_grad=True).to("cl")   # 2. 資料放在哪裡
 x = Tensor(np.random.randn(8, 4)).to("cl")
 p = (x @ W).softmax()                       # 兩個 op 都在顯示卡上，中間沒有任何複製
@@ -354,132 +358,327 @@ CL 這邊用 `model.to("cl")`，只打開 matmul 和 softmax。
 每步搬 44–132 MB，以 2.5–3 GB/s 算就是 15–50 ms 的純複製時間，抵消了 matmul 的加速。
 下一步要做的，就是讓 `stats()` 裡的 `fallbacks` 和搬運次數歸零（見第 10 節）。
 
+### 第二輪：所有 op 都有 kernel 之後
+
+`python benchmarks/cl_train_step.py --batches 8,32,128 --steps 20`，同一個模型，但現在每步還多做了
+`clip_grad_norm_(…, 1.0)`（nami-lm 的訓練也有），並在每步結束時讀回 loss（`float(loss.data)`）。
+CL 這邊 `ng.cl.enable("all")`。每個 CL 量測前先跑 5 步暖身、並清空 memory pool（不這樣做，同一個設定兩次量測可以差到 2 倍）。
+連續跑了兩次，兩次都列出來：
+
+| batch | CPU ms/步 | CL ms/步 | 加速 | 每步上傳 | 每步下載 | NumPy fallback | loss 差異 |
+|---|---|---|---|---|---|---|---|
+| 8 | 102.8 / 103.4 | 11.4 / 11.7 | 9.0x / 8.8x | 2 | 1 | 0 | 1.8e-5 |
+| 32 | 363.3 / 361.9 | 21.0 / 21.2 | 17.3x / 17.1x | 2 | 1 | 0 | 1.8e-5 |
+| 128 | 1406.9 / 1377.0 | 105.0 / 118.4 | 13.4x / 11.6x | 2 | 1 | 0 | 1.7e-5 |
+
+- 每步 **2 次上傳**：token ids（embedding）和 targets（cross_entropy）。**1 次下載**：4 個位元組的 loss。其他什麼都不搬。
+  第一步另外會上傳一次 causal mask（之後從快取拿，見 10.9）。
+- loss 和 CPU 相差約 2e-5（loss 約 8，所以相對誤差約 2e-6）：float32 的加總順序不同而已。
+- 對照組：同一個新版程式但只打開 `matmul,softmax`（`--ops matmul,softmax`），batch 8 是 102.5 → 94.4 ms，batch 32 是 363.3 → 312.2 ms，
+  每步 49 次上傳、49 次下載、33–121 MB。也就是說，加速幾乎全部來自「資料不再來回搬」，而不是 kernel 本身。
+- batch 8 時 GPU 大部分時間在等 Python：每步約 260 次 kernel 啟動，每次啟動前 Python 要建 Tensor、算 shape、配置 buffer。
+  一個簡單的修正（`ClArray` 裡把 `np.prod` 換成 `math.prod`）就省下約 1–2 ms/步（12.2 → 10.5 ms，單次量測）。
+- batch 128 時 GPU 才真的忙起來：每個 kernel 後都 `finish()` 的分項量測（含每次約 90 µs 的同步成本）中，`matmul` 約佔一半（41 ms/步，51 次），
+  其次是逐元素、`sum_to`、AdamW 和 clip。所以下一步是換更快的 matmul kernel（第 11 節）。
+
+量測環境：2026-12-14 中午（台北時間），`OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4`。整機 CPU 負載在量測前後約 27–31%，
+主要是 Android 模擬器 `Ld9BoxHeadless`；另有兩個閒置的 nami-lm `openai_server.py`。**沒有** nami-lm 的 `train.py` 在跑。
+
 ## 8. 自己加一個新的 op
 
-以 `relu` 為例，完整走一遍。
+以一個還沒有的 op：`tanh` 為例，完整走一遍。規則是：**先有 NumPy 版本，再寫 CL 版本**，CL 版本永遠拿 NumPy 版本對答案。
 
-**第 1 步：寫 kernel。** 在 `numpy_grad/cl/kernels/elementwise.cl` 加上（`kernels/` 裡的所有 `.cl` 會自動一起編譯）：
-
-```c
-__kernel void relu_fwd(__global const float* x, __global float* y, int n) {
-    int i = get_global_id(0);
-    if (i < n) y[i] = fmax(x[i], 0.0f);
-}
-__kernel void relu_bwd(__global const float* x, __global const float* g,
-                       __global float* dx, int n) {
-    int i = get_global_id(0);
-    if (i < n) dx[i] = x[i] > 0.0f ? g[i] : 0.0f;
-}
-```
-
-`if (i < n)` 不能省：global size 會補齊到 256 的倍數，多出來的 work-item 不能寫入。
-
-**第 2 步：登記 kernel 和純量型別。** 在 `device.py` 的 `Device.__init__` 那個字典裡加兩行（`None` 代表 buffer）：
+**第 0 步：NumPy 參考版本。** 在 `ops.py` 加上（裝飾器讓它自動參與 NumPy / CL 的選擇）：
 
 ```python
-"relu_fwd": [None, None, i32],
-"relu_bwd": [None, None, None, i32],
-```
-
-忘了宣告型別，程式還是會跑，但每次啟動多花約 100 µs。
-
-**第 3 步：寫 CL 版本的 op。** 在 `ops_cl.py` 加上，結構照抄 `ops.relu`：
-
-```python
-def relu(a: Tensor):
-    dev = device.get_device()
-    X = _dev_data(a)
-    Y = ClArray(a.shape)
-    n = Y.size
-    dev.k["relu_fwd"](dev.queue, (_round_up(n, 256),), (256,), X.buffer, Y.buffer, n)
-    out = Tensor(Y, _parents=(a,))
+@on_device("tanh")
+def tanh(a: Tensor) -> Tensor:
+    t = np.tanh(a.data)
+    out = Tensor(t, _parents=(a,))
 
     def _bw():
-        if not a.requires_grad:
-            return
-        G = _dev_grad(out.grad)
-        DX = ClArray(a.shape)
-        dev.k["relu_bwd"](dev.queue, (_round_up(n, 256),), (256,), X.buffer, G.buffer, DX.buffer, n)
-        _accum(a, DX)
+        _accum(a, out.grad * (1.0 - t * t))
 
     out._backward = _bw
     return out
 ```
 
-**第 4 步：讓 dispatch 知道。** 在 `dispatch.py` 把名字加進 `IMPLEMENTED = ("matmul", "softmax", "relu")`。
-`ops.py` 的 `relu` 上面已經有 `@on_device("relu")`，不用改。
+並用 `tests/test_ops.py` 的 `gradcheck(lambda a: ops.tanh(a), (3, 4))` 確認梯度正確。
 
-**第 5 步：寫測試，跟 NumPy 對答案。** 在 `tests/test_cl.py`：
+**第 1 步：寫 kernel。** 在 `numpy_grad/cl/kernels/elementwise.cl` 加上（`kernels/` 裡的所有 `.cl` 會自動一起編譯）：
 
-```python
-@needs_cl
-@pytest.mark.parametrize("shape", [(1,), (7, 5), (8, 64, 256)])
-def test_relu_matches_numpy(cl32, shape):
-    ng.cl.enable(ops=["relu"])
-    check(lambda a: a.relu(), shape)
+```c
+__kernel void tanh_fwd(__global const float* x, __global float* y, int n) {
+    int i = get_global_id(0);
+    if (i < n) y[i] = tanh(x[i]);
+}
+__kernel void tanh_bwd(__global const float* y, __global const float* g,
+                       __global float* dx, int n) {
+    int i = get_global_id(0);
+    if (i < n) dx[i] = g[i] * (1.0f - y[i] * y[i]);   // 用前向的輸出 y 算導數
+}
 ```
 
-`check` 會用 float64 的 NumPy 版本當標準答案，比較前向輸出和每個輸入的梯度。
+`if (i < n)` 不能省：global size 會補齊到 256 的倍數，多出來的 work-item 不能寫入。
+（真正的 relu、gelu、silu 等共用一個 `unary` kernel 加上 op 代碼，見 10.4；初學時像這樣一個 op 一個 kernel 比較好讀。）
 
-**第 6 步：確認搬運次數真的變少。** 重跑 `examples/mlp_cl.py` 或 `benchmarks/cl_train_step.py`，看 `stats()` 的 `fallbacks` 裡 `relu` 是否消失。
+**第 2 步：登記 kernel 和純量型別。** 在 `device.py` 的 `Device.__init__` 那個字典裡加兩行（`None` 代表 buffer）：
+
+```python
+"tanh_fwd": [None, None, i32],
+"tanh_bwd": [None, None, None, i32],
+```
+
+忘了宣告型別，程式還是會跑，但每次啟動多花約 100 µs。
+
+**第 3 步：寫 CL 版本的 op。** 在 `ops_cl.py` 加上，結構照抄 `ops.tanh`，再登記到檔案最後的 `OPS` 字典：
+
+```python
+def tanh(a: Tensor):
+    X = _dev_data(a)
+    Y = ClArray(a.shape)
+    _launch("tanh_fwd", Y.size, X.buffer, Y.buffer, Y.size)   # 一個元素一個 work-item
+    out = Tensor(Y, _parents=(a,))
+
+    def _bw():
+        if a.requires_grad:
+            DX = ClArray(a.shape)
+            _launch("tanh_bwd", DX.size, Y.buffer, _dev_grad(out.grad).buffer, DX.buffer, DX.size)
+            _accum(a, DX)
+
+    out._backward = _bw
+    return out
+
+OPS["tanh"] = tanh
+```
+
+**第 4 步：讓 dispatch 知道。** 在 `dispatch.py` 的 `IMPLEMENTED` 加上 `"tanh"`
+（`tests/test_cl_ops.py::test_implemented_list_matches_ops_cl` 會檢查它和 `OPS` 一致）。
+
+**第 5 步：寫測試，跟 NumPy 對答案。** 在 `tests/test_cl_ops.py`：
+
+```python
+@pytest.mark.parametrize("shape", [(1,), (7, 5), (8, 64, 256)])
+def test_tanh_matches_numpy(cl_all, shape):
+    check(lambda a: ops.tanh(a), shape)
+```
+
+`check` 會用 float64 的 NumPy 版本當標準答案，比較前向輸出和每個輸入的梯度；`cl_all` 這個 fixture 打開所有 CL op，並在測試結束時檢查沒有任何 op 退回 NumPy。
+
+**第 6 步：確認搬運次數真的變少。** 在模型裡用到它，跑 `benchmarks/cl_train_step.py`，看 `stats()` 的 `fallbacks` 是否還是 0。
 
 ## 9. 端到端小例子：在 CL 上訓練一個 MLP
 
 檔案：`examples/mlp_cl.py`。三條螺旋臂、二維座標、三個類別，一個 `2 → 64 → 3` 的 MLP，用 SGD 訓練 300 步。
+第二輪之後它整個在裝置上跑。
 
 ```python
 ng.set_default_dtype(np.float32)
-model = Sequential(Linear(2, 64), ReLU(), Linear(64, 3, bias=False))
+model = Sequential(Linear(2, 64), ReLU(), Linear(64, 3))
 
-ng.cl.enable(ops=["matmul", "softmax"])     # 1. 哪些 kernel 可以跑
-model.to("cl")                              # 2. 權重放在裝置上（原地搬移，optimizer 不受影響）
-x = Tensor(x_np).to("cl")                   # 3. 輸入也放上去（只做一次）
+ng.cl.enable("all")                          # 1. 哪些 kernel 可以跑：全部
+model.to("cl")                               # 2. 權重放在裝置上（原地搬移，optimizer 不受影響）
+x = Tensor(x_np).to("cl")                    # 3. 資料也放上去（只做一次）
+onehot = Tensor(np.eye(3)[y_np]).to("cl")
 
 opt = SGD(model.parameters(), lr=1.0)
 for step in range(301):
     opt.zero_grad()
-    probs = model(x).softmax()              # 最後一層沒有 bias：matmul → softmax 都在 CL 上
-    nll = -((probs.to("cpu") * onehot).sum(axis=-1) + 1e-9).log().mean()   # loss 在主機上算：一次明確的複製
-    nll.backward()
-    opt.step()                              # SGD 的 p.data -= lr * p.grad 也在裝置上（axpby kernel）
+    probs = model(x).softmax()               # matmul、+ bias、relu、softmax：全部是 CL kernel
+    nll = -((probs * onehot).sum(axis=-1) + 1e-9).log().mean()   # loss 也在裝置上算
+    nll.backward()                           # 反向的每個 kernel 也在裝置上
+    opt.step()                               # SGD 的 p.data -= lr * p.grad 也在裝置上（axpby kernel）
+    if step % 50 == 0:
+        print(float(nll.data), ...)          # 只有印出來的時候才讀回主機
 ```
 
 執行結果：
 
 ```
-UserWarning: numpy_grad.cl: 'add' runs on NumPy (no CL kernel yet); its device inputs are copied to the host. ...
-  probs = model(x).softmax()
 device: <cl.Device gfx1032 | AMD Accelerated Parallel Processing | OpenCL 2.0 AMD-APP (3652.0)>
 step   0  loss 1.3068  acc 0.46
-step  50  loss 0.3151  acc 0.93
-step 100  loss 0.1759  acc 0.97
+step  50  loss 0.3133  acc 0.94
+step 100  loss 0.1758  acc 0.97
 ...
 step 300  loss 0.0661  acc 1.00
-copies over the last 300 steps: {'uploads': 1200, 'downloads': 1206, ..., 'fallbacks': {'add': 300}}
+copies over the last 300 steps: {'uploads': 0, 'downloads': 12, 'bytes_up': 0, 'bytes_down': 21624, 'fallbacks': {}}
 ```
 
-把 `DEVICE = "cl"` 改成 `"cpu"`，每一步的 loss 都一樣（差異約 1e-6）。
+把 `DEVICE = "cl"` 改成 `"cpu"`，印出來的 loss 和準確率完全一樣。
 
-讀這個輸出：
+讀這個輸出：300 步裡 **0 次上傳**；12 次下載全部來自 `print`（每 50 步讀一次 loss 和 `probs`，共 6 次）。
+第一輪只打開 matmul 和 softmax 時，同樣 300 步是 1200 次上傳、1206 次下載，每一次都是 `add`（bias）退回 NumPy 造成的。
 
-- 那個 warning 就是第 6 節的規則 4：第一層的 bias 加法沒有 kernel，所以每步要把 matmul 的輸出下載、加完 bias 之後，第二層的 matmul 再上傳。
-- 每步 4 次上傳、4 次下載：`add` 的兩個輸入下載（2）、它們的梯度上傳（2）、`probs.to("cpu")` 下載（1）和它的梯度上傳（1）、`ReLU` 輸出給第二層 matmul 時上傳（1）、第二層 matmul 反向時把梯度下載回主機上的 ReLU 輸出（1）。
-- 加上 `add` 和 `relu` 的 kernel（第 8 節的做法）之後，每步就只剩 loss 那一來一回了。
+## 10. 第二輪：讓整個訓練步驟留在裝置上
 
-## 10. 目前的限制與下一步
+目標：nami-lm 大小的 transformer 訓練步驟（embedding → 2 個 block → layer norm → vocab head → cross-entropy → backward → clip → AdamW）
+**每步只上傳 token ids 和 targets、只讀回 loss**。做法很單純：把 `stats()` 的 `fallbacks` 裡出現的 op 一個一個寫成 kernel，直到它變成空的。
+
+| 檔案 | kernel | 用在哪些 op |
+|---|---|---|
+| `elementwise.cl` | `binary`、`unary`、`unary_bwd`、`masked_fill`、`axpby`、`fill` | add/sub/mul/div（含 broadcasting）、neg、pow、exp、log、sqrt、relu、gelu、silu、transpose、masked_fill |
+| `reduce.cl` | `sum_to` | sum、mean、以及所有 broadcasting 的反向 |
+| `layernorm.cl` | `layernorm_fwd`、`layernorm_bwd` | layer_norm（融合） |
+| `embedding.cl` | `embedding_fwd`、`embedding_bwd` | embedding |
+| `loss.cl` | `cross_entropy_fwd`、`cross_entropy_bwd` | cross_entropy（融合 softmax + NLL） |
+| `optim.cl` | `adamw`、`sumsq`、`clip_coef`、`scale_by` | `nn.AdamW`、`nn.clip_grad_norm_` |
+
+`ng.cl.enable("all")` 打開全部；也可以只開一部分，例如 `ng.cl.enable(ops=["matmul", "layer_norm"])`，其餘的照第 6 節的規則 4 退回 NumPy（有計數、有警告）。
+每個 op 的正確性都在 `tests/test_cl_ops.py` 用 NumPy 版本對答案（前向和梯度）。
+
+### 10.1 記憶體池（memory pool）
+
+一個訓練步驟會產生上千個暫時的陣列。每次都向驅動要新的顯示卡記憶體（`cl.Buffer(...)`）很慢，
+所以 `device.py` 改用 pyopencl 的 `MemoryPool`：陣列被回收時，buffer 不還給驅動，而是留在池子裡給下一個同樣大小的陣列用。
+
+為什麼這樣是安全的？我們只有**一個依序執行（in-order）的 queue**。一個 buffer 被回收、再被新陣列拿去寫的時候，
+那個「寫」的 kernel 一定排在所有「讀舊資料」的 kernel 後面，所以不會讀到被覆蓋的資料。
+
+### 10.2 broadcasting：用 stride 0 讀同一個元素
+
+`(B, T, N) + (N,)`（Linear 的 bias）這種加法，NumPy 會自動 broadcast。kernel 裡的做法是：
+
+1. 把每個 shape 在左邊補 1，補到 4 維：`(N,)` → `(1, 1, 1, N)`。
+2. 每個輸入給 4 個 **stride**（往下一格要跳幾個元素）。被 broadcast 的維度，stride 設成 **0**：不管走到第幾格，都讀同一個元素。
+   bias 的 stride 是 `(0, 0, 0, 1)`。
+3. 每個 work-item 負責一個輸出元素：把自己的編號 `i` 拆成 4 個座標，再用 stride 算出要讀 a 和 b 的哪個位置。
+
+```c
+int offset4(int i, int d1, int d2, int d3, int s0, int s1, int s2, int s3) {
+    int i3 = i % d3;  i /= d3;
+    int i2 = i % d2;  i /= d2;
+    int i1 = i % d1;
+    int i0 = i / d1;
+    return i0 * s0 + i1 * s1 + i2 * s2 + i3 * s3;
+}
+```
+
+`binary` kernel 用一個 `op` 參數選加減乘除，所以 4 種運算共用一個 kernel。
+
+**反向**：前向時 bias 被「複製」到每一列，所以反向時它的梯度要把每一列**加起來**。
+這就是 NumPy 版本的 `_unbroadcast`，在 CL 上由 `ops_cl._accum` 呼叫 `sum_to`（10.6）完成：
+梯度的 shape 和參數不同時，就把多出來的維度加總掉。
+
+### 10.3 常數純量：當成 kernel 參數，不用上傳
+
+attention 裡有 `scores * (1.0 / np.sqrt(hd))`。`Tensor.__mul__` 會把 `0.25` 包成一個在主機上的 0 維 Tensor。
+如果照一般規則把它上傳，每步會多出好幾次小小的上傳（每次都要同步）。
+
+`ops_cl._host_scalar` 會認出「在主機上、只有 1 個元素、不需要梯度」的 Tensor，把它的值當成 kernel 的 `float p` 參數直接傳進去：
+`x * c`、`x + c`、`c - x`、`c / x` 都變成一次 `unary` kernel。測試 `test_scalar_ops` 檢查這些運算沒有任何額外上傳。
+
+### 10.4 unary 與它的導數：gelu、silu、pow…
+
+`unary(op, z, x, n, p)` 用一個 `switch` 包含所有單一輸入的函式；`unary_bwd(op, dx, x, g, n, p)` 算 `g * f'(x)`。
+公式和 `ops.py` 一字不差，例如 gelu：
+
+```c
+case U_GELU: r = 0.5f * v * (1.0f + tanh(GELU_C * (v + 0.044715f * v * v * v))); break;
+```
+
+兩個值得一看的細節：
+
+- `pow(x, p)` 在 OpenCL 裡 x 為負數時是 NaN（NumPy 的 `(-2.0) ** 3` 卻是 -8）。`pow_any` 在 p 是整數時改用 `pown`。
+- exp 和 sqrt 的導數用**前向的輸出**最簡單（`d exp = e`、`d sqrt = 0.5 / s`），所以它們的反向拿輸出 `Z` 而不是輸入 `X`。
+
+### 10.5 reshape 免費，transpose 是一次複製
+
+- `reshape` 不需要 kernel：`ClArray.reshape` 只是同一個 buffer 換一個 shape（記憶體排列沒變）。反向也一樣，只是 reshape 回去。
+- `transpose` 會改變記憶體排列，所以需要真的搬資料。它重用 10.2 的 `binary` kernel（`OP_COPY`）：
+  輸出照順序寫，輸入用「**換過順序的 stride**」讀。例如 `split_heads` 的 `(B, T, H, d) → (B, H, T, d)`，
+  stride 從 `(T·H·d, H·d, d, 1)` 換成 `(T·H·d, d, H·d, 1)`。反向就是用反向的排列（`np.argsort(axes)`）再搬一次。
+
+### 10.6 sum_to：一個 work-group 算一個輸出
+
+`sum_to(out, x, X0..X3, O0..O3)` 把 x 加總成 out，out 的每一維不是和 x 一樣（保留），就是 1（加總掉）。
+`sum(axis=...)`、`mean`（加總後乘 1/n）、bias 的梯度，全部用它。
+
+每個**輸出元素**分配一個 64 人的 work-group：64 個 work-item 跨步分攤要加的元素，最後用和 softmax 一樣的 tree reduction（第 5 節）合成一個數。
+bias 的梯度 `(B·T, 96) → (96,)` 就是 96 個 work-group，每組加 B·T 個數。
+
+### 10.7 layer_norm：融合成一個 kernel
+
+一列一個 work-group：兩次 reduction 算出平均和變異數，再寫出 `(x - mean) * rstd * gamma + beta`。
+它只把每列的 `mean` 和 `rstd`（2 個 float）存起來給反向用，而不是存整個 `xhat` 陣列：反向時重新算 `xhat` 比從記憶體讀還便宜。
+
+反向公式和 `ops.layer_norm` 一樣：`dx = rstd * (dxhat - mean(dxhat) - xhat * mean(dxhat * xhat))`，同樣一列一個 work-group、兩次 reduction。
+kernel 同時寫出 `g * xhat`，`gamma` 的梯度就是把它沿著列加總，交給 `_accum` → `sum_to`。
+
+### 10.8 embedding：gather 和用 atomic 做的 scatter-add
+
+前向很簡單：每個 work-item 讀 `table[idx[n] * D + d]`。token ids 是每步唯一必須上傳的東西之一（`device.upload_int`，存成 int32）。
+
+反向是 **scatter-add**：`dtable[idx[n]] += g[n]`。同一個 token 在 batch 裡常出現很多次，
+所以會有好幾個 work-item **同時**加到同一個位置。普通的 `+=` 是「讀、加、寫」三步，兩個 work-item 交錯執行時其中一個的結果會被蓋掉。
+
+OpenCL 1.2 沒有浮點數的 atomic 加法，所以用 `atomic_cmpxchg`（比較後交換）自己做一個：
+
+```c
+void atomic_add_float(volatile __global float* p, float v) {
+    union { unsigned int u; float f; } old, sum;
+    do {
+        old.f = *p;                 // 1. 讀目前的值
+        sum.f = old.f + v;          // 2. 算新的值
+    } while (atomic_cmpxchg((volatile __global unsigned int*)p, old.u, sum.u) != old.u);
+}                                   // 3. 只有在記憶體裡還是 old 時才寫入；被別人搶先就重來
+```
+
+`union` 讓同一個 32 位元同時被看成 float 和 unsigned int，因為 `atomic_cmpxchg` 只接受整數。
+測試 `test_embedding_with_repeated_ids` 故意讓 ids 只有 7 種、重複很多次，確認一次加法都沒有遺失。
+（加法的順序每次可能不同，所以結果在 float32 的最後一位可能有差，但都在誤差內。）
+
+### 10.9 masked_fill 和常數快取
+
+causal mask 是 `(T, T)` 的布林陣列，要套到 `(B, H, T, T)` 的 scores 上：mask 用 10.2 的 broadcasting stride 讀，所以一份 mask 給所有 batch 和 head 用。
+
+問題是 `MultiHeadAttention.forward` 每次都用 `np.triu(...)` **重新建立**這個 mask。為了不要每步上傳，
+`device.constant(mask)` 用「shape + 內容的位元組」當 key 做快取：內容一樣就直接拿裝置上那一份。
+所以 mask 只在第一步上傳一次（有計數），之後都是 0 次。這個快取只適合小的、真的不變的陣列。
+
+反向：被填掉的位置梯度是 0，所以反向就是對梯度再做一次 `masked_fill(g, mask, 0)`。
+
+### 10.10 cross_entropy：融合 softmax 和 NLL
+
+vocab head 輸出 `(B·T, 4125)` 的 logits。分開寫成 softmax → log → 取 target → mean 會產生好幾個這麼大的暫存陣列。
+融合版本一列一個 work-group：
+
+- 前向：`lse = max + log(sum(exp(x - max)))`（和 softmax 一樣先減最大值），每列 loss = `lse - x[target]`，只存每列的 `lse`。
+  最後用 `sum_to` 加總、乘 1/N 得到平均 loss，它是裝置上的一個 0 維 `ClArray`。
+- 反向：`dx = (softmax(x) - onehot(target)) * g / N`，softmax 由存起來的 `lse` 重新算：`exp(x - lse)`。
+  `g`（loss 的梯度）也在裝置上，kernel 直接讀 `G[0]`，不需要讀回主機。
+
+`float(loss.data)` 是每步**唯一**的下載：4 個位元組。
+
+### 10.11 AdamW 和梯度裁剪：不在中途同步
+
+- `nn.AdamW` 對 CL 參數把 `m`、`v` 放在裝置上，每個參數一次 `adamw` kernel 做完整個更新（weight decay、兩個動量、bias correction）。
+  `1 - beta^t` 在主機上算好，當成 kernel 參數傳進去。
+- `nn.clip_grad_norm_` 要先知道**所有**梯度的總長度，才能決定縮放比例。最直接的寫法是把長度讀回主機，但那是每步一次同步（約 90 µs，加上等待前面所有 kernel 做完）。
+  裝置上的做法分三步：
+  1. `sumsq`：每個梯度一個 work-group，把平方和寫到 `NORMS[k]`；
+  2. `clip_coef`：一個 work-item 把 `NORMS` 加起來、開根號，把縮放比例寫到 `SCALE[0]`；
+  3. `scale_by`：每個梯度乘上 `SCALE[0]`，這個數是 kernel **在裝置上讀的**。
+
+  於是 `clip_grad_norm_` 回傳的總長度也是裝置上的純量；只有在你 `float(...)` 它時才會下載（有計數）。
+
+## 11. 目前的限制與下一步
 
 目前：
 
-- 只有 float32、C 連續陣列。`Tensor.to("cl")` 會把 float64 轉成 float32。
-- CL kernel：`matmul`（2 維、前面維度可壓平、相同 batch 維度的 batched）和 `softmax`（只沿最後一維），兩者都有反向。
-- `ClArray` 的算術只有 `+ - +=  -=` 和乘以純量，夠用來累加梯度和跑 SGD。
-- `AdamW` 對 CL 參數會明確地下載、在主機上更新、再上傳（有計數）。`clip_grad_norm_` 還不支援 CL 上的梯度。
+- 只有 float32、C 連續陣列，最多 4 維。`Tensor.to("cl")` 會把 float64 轉成 float32。
+- 還會退回 NumPy 的情況（都有計數和警告）：`dropout`（需要裝置上的亂數，還沒寫；nami-lm 大小的這個模型沒用到）、
+  `softmax` 的 axis 不是最後一維、1 維向量或 batch 維度要 broadcast 的 `matmul`、超過 4 維的陣列、
+  以及「會讓 shape 變大」的常數（例如 `(1, 1)` 的常數乘 `(N,)` 的 tensor）。
+- `clip_grad_norm_` 要求梯度全部在同一邊（全部 CPU 或全部 CL）。
+- embedding 的 scatter-add 用 atomic，加法順序不固定，結果在 float32 最後一位可能每次不同。
 
-下一步（依照 `benchmarks/opencl.md` 的設計順序）：
+下一步：
 
-1. 逐元素與 broadcast 的 op：`add`、`mul`、`gelu`、`masked_fill`、乘以縮放係數；`reshape` / `transpose`（reshape 已經免費，transpose 可以用 matmul 的旗標避開）；融合的 `layer_norm` 前向和反向；`sum` / `mean`。
-2. `embedding` 的 gather 和 scatter-add、`cross_entropy`，以及一個融合的 AdamW kernel。
-3. 做完之後，整個 nami-lm 的訓練步驟都能留在裝置上，只讀回 loss。依照量測外推，batch 8 約快 3–5 倍，batch 32 以上每個樣本約快 10 倍以上。
-4. matmul 換成 register blocking 版本（`benchmarks/opencl_bench.py` 裡的 `mm_reg`），vocab head 還能再快約 2 倍。
+1. matmul 是 batch 128 時最大的成本（約一半）。換成 register blocking 版本（`benchmarks/opencl_bench.py` 裡的 `mm_reg`，vocab head 約快 2 倍），
+   `dW = Xᵀ·dY` 這種 K 很大的形狀再加上 split-K。
+2. batch 8 時瓶頸是 Python：每步約 260 次 kernel 啟動，每次都要建 Tensor 和 ClArray。可以融合更多 op（例如 bias + gelu、AdamW 一次處理所有參數）來減少啟動次數。
+3. 用裝置上的亂數（例如以 `(seed, i)` 做 hash）寫 `dropout`，讓有 dropout 的模型也能整個留在裝置上。
+4. 接到 nami-lm 的 `train.py`：`model.to("cl")`、`ng.cl.enable("all")`，並把 batch 提高到 32 以上（學習率和 warmup 需要重新調）。
 
-讀程式的建議順序：`cl/kernels/matmul.cl` 對照 `ops.matmul` → `cl/ops_cl.py` 的 `matmul` → `cl/dispatch.py` → `cl/device.py`。
+讀程式的建議順序：`cl/kernels/matmul.cl` 對照 `ops.matmul` → `cl/ops_cl.py` 的 `matmul` → `cl/dispatch.py` → `cl/device.py`，
+然後是 `elementwise.cl` 的 `binary`（broadcasting）→ `reduce.cl` → `layernorm.cl` → `embedding.cl` → `loss.cl` → `optim.cl`。
