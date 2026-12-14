@@ -11,7 +11,7 @@ Importing this package does not import pyopencl; that happens on first use.
 NumPy (ops.py) stays the default and the reference.
 """
 
-from .device import available, finish, init, get_device, upload, STATS
+from .device import available, finish, init, get_device, upload, zeros, full, STATS
 from .dispatch import enable, disable, is_enabled, IMPLEMENTED
 
 
@@ -26,4 +26,4 @@ def reset_stats():
 
 
 __all__ = ["available", "enable", "disable", "is_enabled", "IMPLEMENTED",
-           "init", "get_device", "upload", "finish", "stats", "reset_stats"]
+           "init", "get_device", "upload", "zeros", "full", "finish", "stats", "reset_stats"]
