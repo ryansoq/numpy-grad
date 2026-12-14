@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from numpy_grad import Tensor
+from numpy_grad import Tensor, set_default_dtype
 from numpy_grad.ops import (
     cross_entropy_loss,
     embedding,
@@ -72,3 +72,22 @@ def test_masked_fill():
     out.sum().backward()
     # grad zero where masked, one where not
     assert np.allclose(a.grad, [[0.0, 1.0], [1.0, 0.0]])
+
+
+def test_softmax_inplace_matches_textbook():
+    """The in-place softmax must give the same numbers as the plain formula."""
+    rng = np.random.default_rng(1)
+    for dt, tol in ((np.float64, 1e-12), (np.float32, 1e-6)):
+        prev = set_default_dtype(dt)
+        try:
+            for shape, axis in (((4, 7), -1), ((3, 5, 6), 1), ((2, 8, 8), 0)):
+                x = (rng.standard_normal(shape) * 5).astype(dt)
+                e = np.exp(x - x.max(axis=axis, keepdims=True))
+                ref = e / e.sum(axis=axis, keepdims=True)
+                t = Tensor(x.copy())
+                got = t.softmax(axis=axis).data
+                assert got.dtype == dt
+                np.testing.assert_allclose(got, ref, rtol=tol, atol=tol)
+                np.testing.assert_array_equal(t.data, x)  # input untouched
+        finally:
+            set_default_dtype(prev)
