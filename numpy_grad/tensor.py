@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .cl.device import is_device_array  # pure Python; never imports pyopencl
+
 # Global default float dtype. Every Tensor's data is stored in this dtype.
 # float64 keeps the original behaviour (and is what gradcheck needs);
 # float32 halves memory and roughly doubles BLAS throughput for training.
@@ -37,7 +39,10 @@ class Tensor:
     __slots__ = ("data", "grad", "_parents", "_backward", "requires_grad")
 
     def __init__(self, data, requires_grad: bool = False, _parents=()):
-        self.data = np.asarray(data, dtype=_default_dtype)
+        if is_device_array(data):
+            self.data = data                # an OpenCL ClArray (float32)
+        else:
+            self.data = np.asarray(data, dtype=_default_dtype)
         self.grad: np.ndarray | None = None
         self._parents = _parents
         self._backward = lambda: None
@@ -53,13 +58,38 @@ class Tensor:
     def ndim(self):
         return self.data.ndim
 
+    @property
+    def device(self) -> str:
+        """'cl' if the data is in OpenCL device memory, else 'cpu'."""
+        return "cl" if is_device_array(self.data) else "cpu"
+
+    def to(self, device: str) -> "Tensor":
+        """Copy this tensor to 'cl' (OpenCL device, float32) or 'cpu'.
+
+        A leaf (no parents, e.g. an input batch or a weight) becomes a new
+        leaf on the other side with the same requires_grad. A tensor computed
+        by ops goes through a graph node, so its gradient flows back across.
+        Module.to() moves parameters in place instead."""
+        if device == self.device:
+            return self
+        from .cl.dispatch import transfer
+        if self._parents:
+            return transfer(self, device)
+        from .cl import device as _dev
+        data = _dev.upload(self.data) if device == "cl" else self.data.to_host()
+        return Tensor(data, requires_grad=self.requires_grad)
+
     def __repr__(self):
         return f"Tensor(shape={self.shape}, requires_grad={self.requires_grad})"
 
     def backward(self, grad: np.ndarray | None = None):
         if grad is None:
             assert self.data.size == 1, "scalar-only when grad is None"
-            grad = np.ones_like(self.data)
+            if is_device_array(self.data):
+                from .cl.device import full
+                grad = full(self.shape, 1.0)
+            else:
+                grad = np.ones_like(self.data)
         self.grad = grad
 
         topo, visited = [], set()

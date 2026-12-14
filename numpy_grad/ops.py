@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 from .tensor import Tensor, _unbroadcast
+from .cl.dispatch import on_device  # NumPy, or OpenCL if enabled + on device
 
 
 def _accum(t: Tensor, g: np.ndarray):
@@ -22,6 +23,7 @@ def _accum(t: Tensor, g: np.ndarray):
     t.grad = g if t.grad is None else t.grad + g
 
 
+@on_device("add")
 def add(a: Tensor, b: Tensor) -> Tensor:
     out = Tensor(a.data + b.data, _parents=(a, b))
 
@@ -33,6 +35,7 @@ def add(a: Tensor, b: Tensor) -> Tensor:
     return out
 
 
+@on_device("sub")
 def sub(a: Tensor, b: Tensor) -> Tensor:
     out = Tensor(a.data - b.data, _parents=(a, b))
 
@@ -44,6 +47,7 @@ def sub(a: Tensor, b: Tensor) -> Tensor:
     return out
 
 
+@on_device("mul")
 def mul(a: Tensor, b: Tensor) -> Tensor:
     out = Tensor(a.data * b.data, _parents=(a, b))
 
@@ -55,6 +59,7 @@ def mul(a: Tensor, b: Tensor) -> Tensor:
     return out
 
 
+@on_device("div")
 def div(a: Tensor, b: Tensor) -> Tensor:
     out = Tensor(a.data / b.data, _parents=(a, b))
 
@@ -66,6 +71,7 @@ def div(a: Tensor, b: Tensor) -> Tensor:
     return out
 
 
+@on_device("neg")
 def neg(a: Tensor) -> Tensor:
     out = Tensor(-a.data, _parents=(a,))
 
@@ -76,6 +82,7 @@ def neg(a: Tensor) -> Tensor:
     return out
 
 
+@on_device("pow_scalar")
 def pow_scalar(a: Tensor, p: float) -> Tensor:
     out = Tensor(a.data ** p, _parents=(a,))
 
@@ -86,6 +93,7 @@ def pow_scalar(a: Tensor, p: float) -> Tensor:
     return out
 
 
+@on_device("matmul")
 def matmul(a: Tensor, b: Tensor) -> Tensor:
     out = Tensor(a.data @ b.data, _parents=(a, b))
 
@@ -108,6 +116,7 @@ def matmul(a: Tensor, b: Tensor) -> Tensor:
     return out
 
 
+@on_device("sum")
 def sum_op(a: Tensor, axis=None, keepdims: bool = False) -> Tensor:
     out = Tensor(a.data.sum(axis=axis, keepdims=keepdims), _parents=(a,))
 
@@ -123,6 +132,7 @@ def sum_op(a: Tensor, axis=None, keepdims: bool = False) -> Tensor:
     return out
 
 
+@on_device("mean")
 def mean_op(a: Tensor, axis=None, keepdims: bool = False) -> Tensor:
     out = Tensor(a.data.mean(axis=axis, keepdims=keepdims), _parents=(a,))
     if axis is None:
@@ -143,6 +153,7 @@ def mean_op(a: Tensor, axis=None, keepdims: bool = False) -> Tensor:
     return out
 
 
+@on_device("exp")
 def exp(a: Tensor) -> Tensor:
     e = np.exp(a.data)
     out = Tensor(e, _parents=(a,))
@@ -154,6 +165,7 @@ def exp(a: Tensor) -> Tensor:
     return out
 
 
+@on_device("log")
 def log(a: Tensor) -> Tensor:
     out = Tensor(np.log(a.data), _parents=(a,))
 
@@ -164,6 +176,7 @@ def log(a: Tensor) -> Tensor:
     return out
 
 
+@on_device("relu")
 def relu(a: Tensor) -> Tensor:
     mask = a.data > 0
     out = Tensor(a.data * mask, _parents=(a,))
@@ -175,6 +188,7 @@ def relu(a: Tensor) -> Tensor:
     return out
 
 
+@on_device("transpose")
 def transpose(a: Tensor, axes=None) -> Tensor:
     out = Tensor(a.data.transpose(axes) if axes else a.data.T,
                  _parents=(a,))
@@ -190,6 +204,7 @@ def transpose(a: Tensor, axes=None) -> Tensor:
     return out
 
 
+@on_device("reshape")
 def reshape(a: Tensor, shape) -> Tensor:
     out = Tensor(a.data.reshape(shape), _parents=(a,))
 
@@ -200,6 +215,7 @@ def reshape(a: Tensor, shape) -> Tensor:
     return out
 
 
+@on_device("sqrt")
 def sqrt(a: Tensor) -> Tensor:
     s = np.sqrt(a.data)
     out = Tensor(s, _parents=(a,))
@@ -211,6 +227,7 @@ def sqrt(a: Tensor) -> Tensor:
     return out
 
 
+@on_device("gelu")
 def gelu(a: Tensor) -> Tensor:
     """GELU(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))"""
     x = a.data
@@ -229,6 +246,7 @@ def gelu(a: Tensor) -> Tensor:
     return out
 
 
+@on_device("softmax")
 def softmax(a: Tensor, axis: int = -1) -> Tensor:
     """Numerically stable softmax: subtract max before exp."""
     # In place: one temporary instead of four (exp and divide reuse `s`).
@@ -248,6 +266,7 @@ def softmax(a: Tensor, axis: int = -1) -> Tensor:
     return out
 
 
+@on_device("embedding")
 def embedding(table: Tensor, indices: np.ndarray) -> Tensor:
     """Gather rows of `table` by `indices`. Backward scatter-adds."""
     idx = np.asarray(indices, dtype=np.int64)
@@ -262,6 +281,7 @@ def embedding(table: Tensor, indices: np.ndarray) -> Tensor:
     return out
 
 
+@on_device("cross_entropy")
 def cross_entropy_loss(logits: Tensor, targets: np.ndarray) -> Tensor:
     """Mean cross-entropy across the leading dim. logits: (..., V), targets: (...,) ints.
 
@@ -291,6 +311,7 @@ def cross_entropy_loss(logits: Tensor, targets: np.ndarray) -> Tensor:
     return out
 
 
+@on_device("silu")
 def silu(a: Tensor) -> Tensor:
     """SiLU/Swish: x * sigmoid(x). Used in SwiGLU FFNs."""
     x = np.clip(a.data, -20, 20)  # avoid overflow in exp(-x)
@@ -305,6 +326,7 @@ def silu(a: Tensor) -> Tensor:
     return out
 
 
+@on_device("masked_fill")
 def masked_fill(a: Tensor, mask: np.ndarray, value: float) -> Tensor:
     """Replace positions where mask==True with `value`. Grad zeroes there."""
     mask = np.asarray(mask, dtype=bool)
@@ -318,6 +340,7 @@ def masked_fill(a: Tensor, mask: np.ndarray, value: float) -> Tensor:
     return out
 
 
+@on_device("dropout")
 def dropout(a: Tensor, p: float) -> Tensor:
     """Inverted dropout: zero each element with prob p, scale survivors by
     1/(1-p) so the expected value is unchanged and eval needs no rescale.
@@ -336,6 +359,7 @@ def dropout(a: Tensor, p: float) -> Tensor:
     return out
 
 
+@on_device("layer_norm")
 def layer_norm(x: Tensor, gamma: Tensor, beta: Tensor | None = None,
                eps: float = 1e-5) -> Tensor:
     """Fused LayerNorm over the last dim: gamma * (x - mean) / sqrt(var + eps) + beta.

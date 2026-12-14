@@ -55,6 +55,18 @@ class Module:
     def eval(self):
         return self.train(False)
 
+    def to(self, device: str):
+        """Move every parameter to 'cl' (OpenCL, float32) or 'cpu', in place:
+        the same Tensor objects, so an optimizer made before or after still
+        updates them. Gradients are cleared. Returns self."""
+        from .cl import device as _dev
+        for p in self.parameters():
+            if p.device == device:
+                continue
+            p.data = _dev.upload(p.data) if device == "cl" else p.data.to_host()
+            p.grad = None
+        return self
+
     def __call__(self, *args, **kwargs):
         return self.forward(*args, **kwargs)
 
@@ -293,21 +305,31 @@ class AdamW:
         self.eps = eps
         self.wd = weight_decay
         self.t = 0
-        self.m = [np.zeros_like(p.data) for p in self.params]
-        self.v = [np.zeros_like(p.data) for p in self.params]
+        # moment buffers live on the host (an OpenCL AdamW kernel is future work)
+        self.m = [np.zeros(p.shape, np.float32 if p.device == "cl" else p.data.dtype)
+                  for p in self.params]
+        self.v = [np.zeros_like(m) for m in self.m]
 
     def step(self):
         self.t += 1
         for i, p in enumerate(self.params):
             if p.grad is None:
                 continue
+            on_cl = p.device == "cl"
+            # OpenCL parameter: no AdamW kernel yet, so copy param and grad to
+            # the host, update there, copy back. Explicit and counted (ng.cl.stats()).
+            data = p.data.to_host() if on_cl else p.data
+            grad = p.grad.to_host() if hasattr(p.grad, "to_host") else p.grad
             if self.wd:
-                p.data -= self.lr * self.wd * p.data
-            self.m[i] = self.b1 * self.m[i] + (1 - self.b1) * p.grad
-            self.v[i] = self.b2 * self.v[i] + (1 - self.b2) * p.grad ** 2
+                data -= self.lr * self.wd * data
+            self.m[i] = self.b1 * self.m[i] + (1 - self.b1) * grad
+            self.v[i] = self.b2 * self.v[i] + (1 - self.b2) * grad ** 2
             m_hat = self.m[i] / (1 - self.b1 ** self.t)
             v_hat = self.v[i] / (1 - self.b2 ** self.t)
-            p.data -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
+            data -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
+            if on_cl:
+                from .cl import device as _dev
+                p.data = _dev.upload(data)
 
     def zero_grad(self):
         for p in self.params:

@@ -19,10 +19,13 @@ float32 (default is float64):
 
     import numpy_grad
     numpy_grad.set_default_dtype(np.float32)  # before building the model
+
+OpenCL (optional, needs pyopencl): see README_CL.md and numpy_grad.cl.
 """
 
 from .tensor import Tensor, get_default_dtype, set_default_dtype
 from . import nn
+from . import cl   # optional OpenCL backend; pyopencl is imported only on use
 
-__all__ = ["Tensor", "nn", "get_default_dtype", "set_default_dtype"]
+__all__ = ["Tensor", "nn", "cl", "get_default_dtype", "set_default_dtype"]
 __version__ = "0.1.0"
