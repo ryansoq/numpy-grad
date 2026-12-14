@@ -175,7 +175,7 @@ class ClArray:
 
     # --- elementwise helpers: all one kernel, z = a*x + b*y ---
     def _axpby(self, a, x, b, y, out=None):
-        assert x.shape == y.shape == self.shape or x.size == y.size == self.size
+        assert x.size == y.size == self.size, (x.shape, y.shape, self.shape)
         out = out if out is not None else ClArray(self.shape)
         dev = get_device()
         n = self.size

@@ -70,6 +70,8 @@ class Tensor:
         leaf on the other side with the same requires_grad. A tensor computed
         by ops goes through a graph node, so its gradient flows back across.
         Module.to() moves parameters in place instead."""
+        if device not in ("cpu", "cl"):
+            raise ValueError(f"device must be 'cpu' or 'cl', not {device!r}")
         if device == self.device:
             return self
         from .cl.dispatch import transfer

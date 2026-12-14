@@ -59,6 +59,8 @@ class Module:
         """Move every parameter to 'cl' (OpenCL, float32) or 'cpu', in place:
         the same Tensor objects, so an optimizer made before or after still
         updates them. Gradients are cleared. Returns self."""
+        if device not in ("cpu", "cl"):
+            raise ValueError(f"device must be 'cpu' or 'cl', not {device!r}")
         from .cl import device as _dev
         for p in self.parameters():
             if p.device == device:
