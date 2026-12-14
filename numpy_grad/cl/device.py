@@ -14,6 +14,7 @@ Read this file top to bottom:
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
@@ -156,7 +157,7 @@ class ClArray:
         _in_use = True
         dev = get_device()
         self.shape = tuple(int(s) for s in shape)
-        self.size = int(np.prod(self.shape))
+        self.size = math.prod(self.shape)
         if buffer is None:
             # from the pool; OpenCL refuses 0-byte buffers, so at least one float
             buffer = dev.pool.allocate(max(self.size, 1) * 4)
@@ -178,9 +179,9 @@ class ClArray:
         shape = list(shape)
         if -1 in shape:
             i = shape.index(-1)
-            rest = int(np.prod([s for j, s in enumerate(shape) if j != i]))
+            rest = math.prod(s for j, s in enumerate(shape) if j != i)
             shape[i] = self.size // max(rest, 1)
-        assert int(np.prod(shape)) == self.size, f"cannot reshape {self.shape} to {shape}"
+        assert math.prod(shape) == self.size, f"cannot reshape {self.shape} to {shape}"
         return ClArray(shape, self.buffer)
 
     def to_host(self) -> np.ndarray:
