@@ -332,3 +332,36 @@ def dropout(a: Tensor, p: float) -> Tensor:
 
     out._backward = _bw
     return out
+
+
+def layer_norm(x: Tensor, gamma: Tensor, beta: Tensor | None = None,
+               eps: float = 1e-5) -> Tensor:
+    """Fused LayerNorm over the last dim: gamma * (x - mean) / sqrt(var + eps) + beta.
+
+    One graph node instead of ~10 (mean, sub, mul, mean, add, sqrt, div, ...),
+    with the textbook backward:
+        xhat = (x - mean) * rstd,  dxhat = g * gamma
+        dx   = rstd * (dxhat - mean(dxhat) - xhat * mean(dxhat * xhat))
+    """
+    mu = x.data.mean(axis=-1, keepdims=True)
+    xc = x.data - mu
+    rstd = 1.0 / np.sqrt((xc * xc).mean(axis=-1, keepdims=True) + eps)
+    xhat = xc * rstd
+    y = xhat * gamma.data
+    if beta is not None:
+        y = y + beta.data
+    parents = (x, gamma) if beta is None else (x, gamma, beta)
+    out = Tensor(y, _parents=parents)
+
+    def _bw():
+        g = out.grad
+        dxhat = g * gamma.data
+        dx = rstd * (dxhat - dxhat.mean(axis=-1, keepdims=True)
+                     - xhat * (dxhat * xhat).mean(axis=-1, keepdims=True))
+        _accum(x, dx)
+        _accum(gamma, g * xhat)
+        if beta is not None:
+            _accum(beta, g)
+
+    out._backward = _bw
+    return out

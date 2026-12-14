@@ -193,12 +193,9 @@ class LayerNorm(Module):
         self.eps = eps
 
     def forward(self, x: Tensor) -> Tensor:
-        mu = x.mean(axis=-1, keepdims=True)
-        centered = x - mu
-        var = (centered * centered).mean(axis=-1, keepdims=True)
-        normed = centered / (var + self.eps).sqrt()
-        out = normed * self.gamma
-        return out + self.beta if self.beta is not None else out
+        # Fused op with a hand-written backward (ops.layer_norm); same math as
+        # the composed mean/sub/pow/sqrt graph, one node instead of ~10.
+        return ops.layer_norm(x, self.gamma, self.beta, self.eps)
 
 
 class RMSNorm(Module):
