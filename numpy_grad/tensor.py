@@ -41,6 +41,10 @@ class Tensor:
     def __init__(self, data, requires_grad: bool = False, _parents=()):
         if is_device_array(data):
             self.data = data                # an OpenCL ClArray (float32)
+        elif requires_grad and not _parents:
+            # a parameter: own its memory, or the optimizer's in-place
+            # updates would also change the caller's array
+            self.data = np.array(data, dtype=_default_dtype)
         else:
             self.data = np.asarray(data, dtype=_default_dtype)
         self.grad: np.ndarray | None = None

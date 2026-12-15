@@ -347,7 +347,6 @@ def test_f9_deep_graph_backward():
     assert t.grad is None
 
 
-@_xfail("F10")
 def test_f10_leaf_does_not_alias_callers_array():
     arr = np.ones(3)
     P_ = Tensor(arr, requires_grad=True)
