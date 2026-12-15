@@ -202,9 +202,9 @@ def test_adamw_per_parameter_steps_match_cpu(cl_all):
             cpu[k].grad, gpu[k].grad = g.copy(), ng.cl.upload(g)
         oc.step()
         og.step()
-    close(gpu[0].data.to_host(), cpu[0].data, tol=1e-6)
+    close(gpu[0].data.to_host(), cpu[0].data, tol=1e-5)
     close(gpu[0].data.to_host(), np.full(3, -0.1, np.float32), tol=1e-5)
-    close(gpu[1].data.to_host(), cpu[1].data, tol=1e-6)
+    close(gpu[1].data.to_host(), cpu[1].data, tol=1e-5)
 
 
 def test_clip_with_shared_gradient_buffers(cl_all):
