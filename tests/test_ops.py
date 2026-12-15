@@ -42,9 +42,10 @@ def _gradcheck(make_expr, *shapes, atol, seed):
 
     tensors = [Tensor(a.copy(), requires_grad=True) for a in arrays]
     out = make_expr(*tensors)
-    if out.data.ndim != 0:
-        out = out.sum()
-    out.backward()
+    # Random upstream gradient: loss = sum(out * u). An all-ones u hides
+    # softmax errors (sum(softmax) is constant) and permutation errors.
+    u = rng.standard_normal(out.shape)
+    out.backward(u)
     analytic = [t.grad.copy() for t in tensors]
 
     for i, a in enumerate(arrays):
@@ -52,7 +53,7 @@ def _gradcheck(make_expr, *shapes, atol, seed):
             ts = [Tensor(arr.copy()) for arr in arrays]
             ts[i] = Tensor(xi.copy())
             r = make_expr(*ts)
-            return r.data.sum()
+            return (r.data * u).sum()
 
         numeric = numerical_grad(f, a.copy())
         np.testing.assert_allclose(
@@ -149,3 +150,39 @@ def test_chain():
     def f(x, W, b):
         return ((x @ W).relu() + b).sum()
     gradcheck(f, (3, 4), (4, 5), (5,))
+
+
+def _softmax_with_sign_error(a):
+    """softmax whose backward is s * (sum(g*s) - g): the sign is flipped."""
+    from numpy_grad.ops import _accum
+    s = np.exp(a.data - a.data.max(axis=-1, keepdims=True))
+    s /= s.sum(axis=-1, keepdims=True)
+    out = Tensor(s, _parents=(a,))
+
+    def _bw():
+        g = out.grad
+        _accum(a, s * ((g * s).sum(axis=-1, keepdims=True) - g))
+
+    out._backward = _bw
+    return out
+
+
+def test_gradcheck_catches_wrong_softmax_backward():
+    """F5: with an all-ones upstream gradient sum(softmax) is constant, so any
+    s*(g - c) backward passes. gradcheck must use a random upstream gradient."""
+    with pytest.raises(AssertionError):
+        gradcheck(_softmax_with_sign_error, (3, 4))
+
+
+def test_gradcheck_catches_wrong_transpose_backward():
+    """F5: an all-ones upstream gradient hides a permutation error."""
+    from numpy_grad.ops import _accum
+
+    def bad_transpose(a):
+        out = Tensor(a.data.transpose(1, 2, 0), _parents=(a,))
+        # wrong inverse permutation, same shape because all dims are equal
+        out._backward = lambda: _accum(a, out.grad.transpose(1, 2, 0))
+        return out
+
+    with pytest.raises(AssertionError):
+        gradcheck(bad_transpose, (3, 3, 3))
