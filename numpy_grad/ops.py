@@ -202,7 +202,7 @@ def log(a: Tensor) -> Tensor:
 @on_device("relu")
 def relu(a: Tensor) -> Tensor:
     mask = a.data > 0
-    out = Tensor(a.data * mask, _parents=(a,))
+    out = Tensor(np.where(mask, a.data, 0.0), _parents=(a,))  # -inf * 0 would be NaN
 
     def _bw():
         _accum(a, out.grad * mask)

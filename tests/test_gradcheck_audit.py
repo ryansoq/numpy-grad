@@ -289,7 +289,6 @@ def test_float32_default_keeps_everything_float32():
     assert {m.dtype for m in opt.m} == {np.dtype(np.float32)}
 
 
-@_xfail("F8")
 def test_f8_relu_of_minus_inf_is_zero():
     out = Tensor(np.array([-np.inf, -1.0, 2.0])).relu().data
     np.testing.assert_array_equal(out, [0.0, 0.0, 2.0])
@@ -354,3 +353,8 @@ def test_f10_leaf_does_not_alias_callers_array():
     P_.grad = np.ones(3)
     nn.SGD([P_], lr=0.5).step()
     np.testing.assert_array_equal(arr, [1.0, 1.0, 1.0])
+
+
+def test_relu_keeps_float32():
+    ng.set_default_dtype(np.float32)
+    assert Tensor(np.array([-1.0, 2.0])).relu().data.dtype == np.float32
