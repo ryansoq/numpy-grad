@@ -314,7 +314,10 @@ class AdamW:
         self.b1, self.b2 = betas
         self.eps = eps
         self.wd = weight_decay
-        self.t = 0
+        self.t = 0                              # step() calls
+        # Bias correction counts each parameter's own updates (as PyTorch
+        # does): a parameter with no gradient for a step is not advanced.
+        self.steps = [0] * len(self.params)
         # moment buffers live where the parameter lives
         self.m = [self._zeros_like(p) for p in self.params]
         self.v = [self._zeros_like(p) for p in self.params]
@@ -331,6 +334,7 @@ class AdamW:
         for i, p in enumerate(self.params):
             if p.grad is None:
                 continue
+            self.steps[i] += 1
             if p.device == "cl":
                 self._step_cl(i, p)
                 continue
@@ -339,8 +343,9 @@ class AdamW:
                 data -= self.lr * self.wd * data
             self.m[i] = self.b1 * self.m[i] + (1 - self.b1) * grad
             self.v[i] = self.b2 * self.v[i] + (1 - self.b2) * grad ** 2
-            m_hat = self.m[i] / (1 - self.b1 ** self.t)
-            v_hat = self.v[i] / (1 - self.b2 ** self.t)
+            t = self.steps[i]
+            m_hat = self.m[i] / (1 - self.b1 ** t)
+            v_hat = self.v[i] / (1 - self.b2 ** t)
             data -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
 
     def _step_cl(self, i, p):
@@ -352,7 +357,7 @@ class AdamW:
             self.m[i], self.v[i] = _dev.upload(self.m[i]), _dev.upload(self.v[i])
         g = p.grad if _dev.is_device_array(p.grad) else _dev.upload(p.grad)
         adamw_step(p.data, g, self.m[i], self.v[i], self.lr, self.b1, self.b2,
-                   self.eps, self.wd, self.t)
+                   self.eps, self.wd, self.steps[i])
 
     def zero_grad(self):
         for p in self.params:

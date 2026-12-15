@@ -190,6 +190,23 @@ def test_adamw_and_clip_match_cpu(cl_all):
             close(q.data.to_host(), p.data, tol=1e-5)
 
 
+def test_adamw_per_parameter_steps_match_cpu(cl_all):
+    """Review F7: a parameter without a gradient on step 1 starts its own bias
+    correction at t=1 on step 2, on the device as on the CPU."""
+    cpu = [Tensor(np.zeros(3, np.float32), requires_grad=True) for _ in range(2)]
+    gpu = [Tensor(np.zeros(3, np.float32), requires_grad=True).to("cl") for _ in range(2)]
+    oc, og = nn.AdamW(cpu, lr=0.1), nn.AdamW(gpu, lr=0.1)
+    g = np.ones(3, np.float32)
+    for step, who in enumerate(([1], [0, 1])):
+        for k in who:
+            cpu[k].grad, gpu[k].grad = g.copy(), ng.cl.upload(g)
+        oc.step()
+        og.step()
+    close(gpu[0].data.to_host(), cpu[0].data, tol=1e-6)
+    close(gpu[0].data.to_host(), np.full(3, -0.1, np.float32), tol=1e-5)
+    close(gpu[1].data.to_host(), cpu[1].data, tol=1e-6)
+
+
 def test_clip_with_shared_gradient_buffers(cl_all):
     """Review F3: add hands the same gradient to both parents; clipping must
     scale each parameter once, not the shared buffer twice."""

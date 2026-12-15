@@ -324,7 +324,6 @@ def test_adamw_matches_reference_with_grads_every_step():
     np.testing.assert_allclose(P_.data, ref, rtol=0, atol=1e-12)
 
 
-@_xfail("F7")
 def test_f7_adamw_counts_steps_per_parameter():
     """Q gets no gradient on step 1; its first real update must be the full lr."""
     Q = Tensor(np.zeros(1), requires_grad=True)
