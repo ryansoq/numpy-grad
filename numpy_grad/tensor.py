@@ -93,17 +93,7 @@ class Tensor:
             else:
                 grad = np.ones_like(self.data)
 
-        topo, visited = [], set()
-
-        def build(t: Tensor):
-            if id(t) in visited:
-                return
-            visited.add(id(t))
-            for p in t._parents:
-                build(p)
-            topo.append(t)
-
-        build(self)
+        topo = self._topo()
         # Gradients accumulate into leaves only. An intermediate node's .grad
         # is left over from an earlier backward() through a shared subgraph;
         # pushing it through again would double-count, so clear it first.
@@ -114,10 +104,28 @@ class Tensor:
         for t in reversed(topo):
             t._backward()
 
+    def _topo(self) -> list:
+        """Every node of the graph, parents before children. Iterative
+        depth-first search: recursion hit Python's limit at ~1000 ops."""
+        topo, visited = [], set()
+        stack = [(self, False)]
+        while stack:
+            t, parents_done = stack.pop()
+            if parents_done:
+                topo.append(t)
+                continue
+            if id(t) in visited:
+                continue
+            visited.add(id(t))
+            stack.append((t, True))
+            for p in reversed(t._parents):
+                if id(p) not in visited:
+                    stack.append((p, False))
+        return topo
+
     def zero_grad(self):
-        self.grad = None
-        for p in self._parents:
-            p.zero_grad()
+        for t in self._topo():
+            t.grad = None
 
     # --- arithmetic ---
     def __add__(self, other):

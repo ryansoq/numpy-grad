@@ -336,7 +336,6 @@ def test_f7_adamw_counts_steps_per_parameter():
     np.testing.assert_allclose(Q.data, [-0.1], rtol=1e-6)
 
 
-@_xfail("F9")
 def test_f9_deep_graph_backward():
     t = Tensor(np.ones(2), requires_grad=True)
     y = t
@@ -344,6 +343,8 @@ def test_f9_deep_graph_backward():
         y = y + 1.0
     y.sum().backward()
     np.testing.assert_array_equal(t.grad, [1.0, 1.0])
+    y.zero_grad()
+    assert t.grad is None
 
 
 @_xfail("F10")
