@@ -92,7 +92,6 @@ class Tensor:
                 grad = full(self.shape, 1.0)
             else:
                 grad = np.ones_like(self.data)
-        self.grad = grad
 
         topo, visited = [], set()
 
@@ -105,6 +104,13 @@ class Tensor:
             topo.append(t)
 
         build(self)
+        # Gradients accumulate into leaves only. An intermediate node's .grad
+        # is left over from an earlier backward() through a shared subgraph;
+        # pushing it through again would double-count, so clear it first.
+        for t in topo:
+            if t._parents:
+                t.grad = None
+        self.grad = grad
         for t in reversed(topo):
             t._backward()
 

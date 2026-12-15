@@ -217,7 +217,6 @@ def _xW():
     return x, W
 
 
-@_xfail("F2")
 def test_f2_two_losses_sharing_a_subgraph():
     """l1.backward(); l2.backward() accumulates dl1 + dl2 (3x here), not 4x."""
     x, W = _xW()
@@ -228,7 +227,6 @@ def test_f2_two_losses_sharing_a_subgraph():
     np.testing.assert_allclose(W.grad, 3 * x.data.T @ np.ones((4, 2)))
 
 
-@_xfail("F2")
 def test_f2_same_loss_backward_twice_accumulates_2x():
     x, W = _xW()
     loss = ((x @ W) * (x @ W)).sum()
