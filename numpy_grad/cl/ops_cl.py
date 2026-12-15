@@ -44,17 +44,29 @@ def _dev_grad(g) -> ClArray:
     return g if device.is_device_array(g) else device.upload(g)
 
 
-def _accum(t: Tensor, g: ClArray):
+def _accum(t: Tensor, g: ClArray, shared: bool = False):
     """Add gradient g into t.grad. g may still have the broadcast output shape:
     sum it down to t's shape first (on the device). If t lives on the host,
-    copy the gradient there (counted)."""
+    copy the gradient there (counted).
+
+    shared=True: g is out.grad's buffer (add, sub, reshape, ... pass it
+    straight through). A leaf must not keep it as its .grad: two parameters
+    would share one buffer and clip_grad_norm's scale_by would run on it
+    twice. So a leaf copies it, once (one kernel)."""
     if not t.requires_grad:
         return
+    src = g
     if g.shape != tuple(t.shape):
         g = _unbroadcast(g, tuple(t.shape))
     if not device.is_device_array(t.data):
         g = g.to_host()
-    t.grad = g if t.grad is None else t.grad + g
+    if t.grad is None:
+        if (shared and not t._parents and device.is_device_array(g)
+                and g.buffer is src.buffer):
+            g = _unary(U_SCALE, g, 1.0)       # own copy (x * 1.0 keeps inf/nan)
+        t.grad = g
+    else:
+        t.grad = t.grad + g
 
 
 def _launch(name, n, *args, wg=256):
@@ -162,7 +174,8 @@ def _scalar_op(name, a, b):
     def _bw():
         if t.requires_grad:
             G = _dev_grad(out.grad)
-            _accum(t, G if gscale == 1.0 else _unary(U_SCALE, G, gscale))
+            _accum(t, G if gscale == 1.0 else _unary(U_SCALE, G, gscale),
+                   shared=gscale == 1.0)
 
     out._backward = _bw
     return out
@@ -183,10 +196,10 @@ def _binop(name, a, b):
         G = _dev_grad(out.grad)
         # each gradient has the output shape; _accum sums broadcast dims away
         if name == "add":
-            _accum(a, G)
-            _accum(b, G)
+            _accum(a, G, shared=True)
+            _accum(b, G, shared=True)
         elif name == "sub":
-            _accum(a, G)
+            _accum(a, G, shared=True)
             if b.requires_grad:
                 _accum(b, _unary(U_SCALE, G, -1.0))
         elif name == "mul":
@@ -280,7 +293,7 @@ def reshape(a, shape):
 
     def _bw():
         if a.requires_grad:
-            _accum(a, _dev_grad(out.grad).reshape(a.shape))
+            _accum(a, _dev_grad(out.grad).reshape(a.shape), shared=True)
 
     out._backward = _bw
     return out
@@ -443,7 +456,7 @@ def layer_norm(x, gamma, beta=None, eps=1e-5):
         _accum(x, DX)
         _accum(gamma, GX)              # summed over rows by _accum (broadcast)
         if beta is not None:
-            _accum(beta, G)
+            _accum(beta, G, shared=True)
 
     out._backward = _bw
     return out

@@ -18,9 +18,23 @@ from .tensor import Tensor, _unbroadcast
 from .cl.dispatch import on_device  # NumPy, or OpenCL if enabled + on device
 
 
-def _accum(t: Tensor, g: np.ndarray):
+def _accum(t: Tensor, g: np.ndarray, shared: bool = False):
+    """Add g into t.grad.
+
+    shared=True: g is out.grad itself or a view of it (add, sub, reshape,
+    transpose pass it straight through). A leaf must not keep such an array
+    as its .grad: two parameters would share one buffer, and an in-place
+    update (clip_grad_norm_'s g *= scale) would hit it twice. So a leaf
+    copies it, once. Fresh arrays (the usual case, including every
+    unbroadcast sum) are stored as they are."""
+    src = g
     g = _unbroadcast(g, t.shape)
-    t.grad = g if t.grad is None else t.grad + g
+    if t.grad is None:
+        if shared and not t._parents and np.may_share_memory(g, src):
+            g = g.copy()
+        t.grad = g
+    else:
+        t.grad = t.grad + g
 
 
 @on_device("add")
@@ -28,8 +42,8 @@ def add(a: Tensor, b: Tensor) -> Tensor:
     out = Tensor(a.data + b.data, _parents=(a, b))
 
     def _bw():
-        _accum(a, out.grad)
-        _accum(b, out.grad)
+        _accum(a, out.grad, shared=True)
+        _accum(b, out.grad, shared=True)
 
     out._backward = _bw
     return out
@@ -40,7 +54,7 @@ def sub(a: Tensor, b: Tensor) -> Tensor:
     out = Tensor(a.data - b.data, _parents=(a, b))
 
     def _bw():
-        _accum(a, out.grad)
+        _accum(a, out.grad, shared=True)
         _accum(b, -out.grad)
 
     out._backward = _bw
@@ -198,10 +212,10 @@ def transpose(a: Tensor, axes=None) -> Tensor:
 
     def _bw():
         if not axes:
-            _accum(a, out.grad.T)
+            _accum(a, out.grad.T, shared=True)
         else:
             inv = np.argsort(axes)
-            _accum(a, out.grad.transpose(inv))
+            _accum(a, out.grad.transpose(inv), shared=True)
 
     out._backward = _bw
     return out
@@ -212,7 +226,7 @@ def reshape(a: Tensor, shape) -> Tensor:
     out = Tensor(a.data.reshape(shape), _parents=(a,))
 
     def _bw():
-        _accum(a, out.grad.reshape(a.shape))
+        _accum(a, out.grad.reshape(a.shape), shared=True)
 
     out._backward = _bw
     return out

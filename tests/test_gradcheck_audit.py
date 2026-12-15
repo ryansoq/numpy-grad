@@ -242,7 +242,6 @@ def _clipped_norm(A, B):
     return np.sqrt((A.grad ** 2).sum() + (B.grad ** 2).sum())
 
 
-@_xfail("F3")
 def test_f3_clip_grad_norm_with_shared_gradient_memory():
     A = Tensor(np.ones((2, 2)), requires_grad=True)
     B = Tensor(np.ones((2, 2)), requires_grad=True)
@@ -252,13 +251,30 @@ def test_f3_clip_grad_norm_with_shared_gradient_memory():
     assert _clipped_norm(A, B) == pytest.approx(1.0)
 
 
-@_xfail("F3")
 def test_f3_clip_grad_norm_with_reshape_views():
     A = Tensor(np.ones((2, 2)), requires_grad=True)
     B = Tensor(np.ones((2, 2)), requires_grad=True)
     (A.reshape(4) + B.reshape(4)).sum().backward()
     nn.clip_grad_norm_([A, B], 1.0)
     assert _clipped_norm(A, B) == pytest.approx(1.0)
+
+
+def test_f3_leaf_grads_never_share_memory():
+    """A leaf's gradient is its own array: not another leaf's, not the
+    caller's seed gradient, not a view of either."""
+    A = Tensor(np.ones((2, 3)), requires_grad=True)
+    B = Tensor(np.ones((3, 2)), requires_grad=True)
+    C = Tensor(np.ones((2, 3)), requires_grad=True)
+    seed = np.ones((2, 3))
+    (A + B.T - C).backward(seed)
+    grads = [A.grad, B.grad, C.grad, seed]
+    for i in range(len(grads)):
+        for j in range(i + 1, len(grads)):
+            assert not np.shares_memory(grads[i], grads[j]), (i, j)
+    D = Tensor(np.ones(4), requires_grad=True)
+    seed = np.ones((2, 2))
+    D.reshape(2, 2).backward(seed)
+    assert not np.shares_memory(D.grad, seed)
 
 
 def test_float32_default_keeps_everything_float32():

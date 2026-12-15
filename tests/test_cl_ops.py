@@ -190,6 +190,22 @@ def test_adamw_and_clip_match_cpu(cl_all):
             close(q.data.to_host(), p.data, tol=1e-5)
 
 
+def test_clip_with_shared_gradient_buffers(cl_all):
+    """Review F3: add hands the same gradient to both parents; clipping must
+    scale each parameter once, not the shared buffer twice."""
+    for build in (lambda A, B: A + B,
+                  lambda A, B: A.reshape(4) + B.reshape(4),
+                  lambda A, B: A - B):
+        A = Tensor(np.ones((2, 2)), requires_grad=True).to("cl")
+        B = Tensor(np.ones((2, 2)), requires_grad=True).to("cl")
+        build(A, B).sum().backward()
+        assert A.grad.buffer is not B.grad.buffer
+        total = float(nn.clip_grad_norm_([A, B], 1.0))
+        assert abs(total - np.sqrt(8)) < 1e-5
+        norm = np.sqrt((A.grad.to_host() ** 2).sum() + (B.grad.to_host() ** 2).sum())
+        assert abs(norm - 1.0) < 1e-5
+
+
 # ---------------------------------------------------------------- the whole step
 
 def _lm_steps(device, steps, batch=2):
