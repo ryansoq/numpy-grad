@@ -138,7 +138,7 @@ CASES = [
     ("transpose_T_3d", lambda a: a.T, [R(2, 3, 4)]),
     ("transpose_120", lambda a: a.transpose(1, 2, 0), [R(2, 3, 4)]),
     ("transpose_0213", lambda a: a.transpose(0, 2, 1, 3), [R(2, 3, 4, 5)]),
-    ("transpose_neg_axes", lambda a: a.transpose(-1, 0, 1), [R(2, 3, 4)], 1e-6, [_xfail("F1")]),
+    ("transpose_neg_axes", lambda a: a.transpose(-1, 0, 1), [R(2, 3, 4)]),
     ("reshape", lambda a: a.reshape(4, 6), [R(2, 3, 4)]),
     ("reshape_m1", lambda a: a.reshape(-1, 2), [R(2, 3, 4)]),
     ("split_heads", lambda a: a.reshape(2, 3, 2, 2).transpose(0, 2, 1, 3), [R(2, 3, 4)]),

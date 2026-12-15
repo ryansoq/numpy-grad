@@ -186,3 +186,9 @@ def test_gradcheck_catches_wrong_transpose_backward():
 
     with pytest.raises(AssertionError):
         gradcheck(bad_transpose, (3, 3, 3))
+
+
+def test_transpose_negative_axes():
+    """F1: negative axes must be normalised before the inverse permutation."""
+    gradcheck(lambda a: a.transpose(-1, 0, 1), (2, 3, 4))
+    gradcheck(lambda a: a.transpose(0, -1, -2), (2, 3, 4))

@@ -190,11 +190,14 @@ def relu(a: Tensor) -> Tensor:
 
 @on_device("transpose")
 def transpose(a: Tensor, axes=None) -> Tensor:
+    if axes:
+        # normalise negative axes: argsort of (-1, 0, 1) is not the inverse
+        axes = tuple(ax % a.ndim for ax in axes)
     out = Tensor(a.data.transpose(axes) if axes else a.data.T,
                  _parents=(a,))
 
     def _bw():
-        if axes is None:
+        if not axes:
             _accum(a, out.grad.T)
         else:
             inv = np.argsort(axes)
