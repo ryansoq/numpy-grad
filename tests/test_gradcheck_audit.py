@@ -295,14 +295,12 @@ def test_f8_relu_of_minus_inf_is_zero():
     np.testing.assert_array_equal(out, [0.0, 0.0, 2.0])
 
 
-@_xfail("F6")
 def test_f6_cross_entropy_rejects_negative_target():
     lg = Tensor(np.array([[0., 0., 10.]]), requires_grad=True)
     with pytest.raises((ValueError, IndexError)):
         ops.cross_entropy_loss(lg, np.array([-1]))
 
 
-@_xfail("F6")
 def test_f6_embedding_rejects_negative_index():
     with pytest.raises((ValueError, IndexError)):
         ops.embedding(Tensor(np.eye(3)), np.array([-1]))

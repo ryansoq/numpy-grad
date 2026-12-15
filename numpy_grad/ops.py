@@ -292,10 +292,19 @@ def softmax(a: Tensor, axis: int = -1) -> Tensor:
     return out
 
 
+def _check_indices(idx: np.ndarray, n: int, what: str):
+    """Indices must be in [0, n). NumPy would wrap -1 to the last row/class,
+    so a padding or ignore value of -1 would silently train on a real one."""
+    if idx.size and (idx.min() < 0 or idx.max() >= n):
+        raise IndexError(f"{what} out of range [0, {n}): "
+                         f"min {idx.min()}, max {idx.max()}")
+
+
 @on_device("embedding")
 def embedding(table: Tensor, indices: np.ndarray) -> Tensor:
     """Gather rows of `table` by `indices`. Backward scatter-adds."""
     idx = np.asarray(indices, dtype=np.int64)
+    _check_indices(idx, table.shape[0], "embedding index")
     out = Tensor(table.data[idx], _parents=(table,))
 
     def _bw():
@@ -317,6 +326,7 @@ def cross_entropy_loss(logits: Tensor, targets: np.ndarray) -> Tensor:
     flat_logits = logits.data.reshape(-1, logits.data.shape[-1])
     flat_targets = targets.reshape(-1)
     N, V = flat_logits.shape
+    _check_indices(flat_targets, V, "cross_entropy target")
 
     shifted = flat_logits - flat_logits.max(axis=-1, keepdims=True)
     log_probs = shifted - np.log(np.exp(shifted).sum(axis=-1, keepdims=True))
