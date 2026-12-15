@@ -192,3 +192,10 @@ def test_transpose_negative_axes():
     """F1: negative axes must be normalised before the inverse permutation."""
     gradcheck(lambda a: a.transpose(-1, 0, 1), (2, 3, 4))
     gradcheck(lambda a: a.transpose(0, -1, -2), (2, 3, 4))
+
+
+def test_matmul_1d_with_batched():
+    """F4: a 1-D operand against a 3-D one crashed in backward."""
+    gradcheck(lambda a, b: a @ b, (2, 3, 4), (4,))
+    gradcheck(lambda a, b: a @ b, (4,), (2, 4, 5))
+    gradcheck(lambda a, b: a @ b, (2, 1, 3, 4), (4,))

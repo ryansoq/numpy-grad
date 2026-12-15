@@ -119,12 +119,21 @@ def matmul(a: Tensor, b: Tensor) -> Tensor:
         elif a.data.ndim == 1 and b.data.ndim == 1:
             _accum(a, out.grad * b.data)
             _accum(b, out.grad * a.data)
-        elif a.data.ndim == 1:  # (K,) @ (K, N) -> (N,)
-            _accum(a, out.grad @ b.data.T)
-            _accum(b, np.outer(a.data, out.grad))
-        else:  # (M, K) @ (K,) -> (M,)
-            _accum(a, np.outer(out.grad, b.data))
-            _accum(b, a.data.T @ out.grad)
+        else:
+            # one 1-D operand, the other any ndim >= 2: promote the vector
+            # to a matrix as NumPy does ((K,) -> (1, K) on the left, (K, 1)
+            # on the right), use the batched formula, then drop the axis again.
+            A = a.data[None, :] if a.data.ndim == 1 else a.data
+            B = b.data[:, None] if b.data.ndim == 1 else b.data
+            G = out.grad
+            if a.data.ndim == 1:
+                G = np.expand_dims(G, -2)
+            if b.data.ndim == 1:
+                G = np.expand_dims(G, -1)
+            dA = G @ np.swapaxes(B, -1, -2)
+            dB = np.swapaxes(A, -1, -2) @ G
+            _accum(a, dA[..., 0, :] if a.data.ndim == 1 else dA)
+            _accum(b, dB[..., 0] if b.data.ndim == 1 else dB)
 
     out._backward = _bw
     return out
