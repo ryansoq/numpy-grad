@@ -135,8 +135,8 @@ def mse_loss(pred: Tensor, target: Tensor) -> Tensor:
     return (diff * diff).mean()
 
 
-def cross_entropy(logits: Tensor, targets) -> Tensor:
-    return ops.cross_entropy_loss(logits, targets)
+def cross_entropy(logits: Tensor, targets, reduction: str = "mean") -> Tensor:
+    return ops.cross_entropy_loss(logits, targets, reduction=reduction)
 
 
 class GELU(Module):

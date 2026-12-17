@@ -42,13 +42,16 @@ void cross_entropy_fwd(__global const float* X, __global const int* T,
     }
 }
 
-// G points at the scalar gradient of the mean loss (stays on the device).
+// G stays on the device. g_stride 0: G is the scalar gradient of the mean
+// loss (inv_n = 1/N). g_stride 1: reduction="none", G holds one gradient per
+// row (inv_n = 1).
 __kernel void cross_entropy_bwd(__global const float* X, __global const int* T,
                                 __global const float* LSE, __global const float* G,
-                                __global float* DX, int V, int total, float inv_n) {
+                                __global float* DX, int V, int total, int g_stride,
+                                float inv_n) {
     int i = get_global_id(0);
     if (i >= total) return;
     int row = i / V, j = i % V;
     float p = exp(X[i] - LSE[row]);
-    DX[i] = (p - (j == T[row] ? 1.0f : 0.0f)) * G[0] * inv_n;
+    DX[i] = (p - (j == T[row] ? 1.0f : 0.0f)) * G[row * g_stride] * inv_n;
 }

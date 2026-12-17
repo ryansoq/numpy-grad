@@ -111,7 +111,7 @@ class Device:
             "embedding_bwd": [None, None, None, i32, i32],
             # loss.cl
             "cross_entropy_fwd": [None, None, None, None, i32],
-            "cross_entropy_bwd": [None] * 5 + [i32, i32, f32],
+            "cross_entropy_bwd": [None] * 5 + [i32, i32, i32, f32],
             # optim.cl
             "adamw":        [None] * 4 + [i32] + [f32] * 7,
             "sumsq":        [None, None, i32, i32],

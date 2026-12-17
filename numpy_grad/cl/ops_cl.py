@@ -518,10 +518,11 @@ def masked_fill(a, mask, value):
 
 # ================================================================ cross_entropy
 
-def cross_entropy(logits, targets):
+def cross_entropy(logits, targets, reduction="mean"):
     V = logits.shape[-1]
     N = logits.data.size // max(V, 1)
-    from ..ops import check_target_shape
+    from ..ops import check_target_shape, check_reduction
+    check_reduction(reduction)
     targets = np.asarray(targets)
     check_target_shape(logits.shape, targets)       # same rule as NumPy, host-side only
     t = targets.reshape(-1)
@@ -531,15 +532,18 @@ def cross_entropy(logits, targets):
     X = _dev_data(logits)
     LOSS, LSE = ClArray((N,)), ClArray((N,))
     _launch_rows("cross_entropy_fwd", N, X.buffer, Tg.buffer, LOSS.buffer, LSE.buffer, V)
-    loss = _unary(U_SCALE, _sum_to(LOSS, (1,)), 1.0 / N).reshape(())
+    if reduction == "none":
+        loss, g_stride, inv_n = LOSS.reshape(targets.shape), 1, 1.0   # per-row losses
+    else:
+        loss, g_stride, inv_n = _unary(U_SCALE, _sum_to(LOSS, (1,)), 1.0 / N).reshape(()), 0, 1.0 / N
     out = Tensor(loss, _parents=(logits,))
 
     def _bw():
         if logits.requires_grad:
-            G = _dev_grad(out.grad)    # the scalar d(loss), read by the kernel
+            G = _dev_grad(out.grad)    # d(loss): a scalar, or one per row; read by the kernel
             DX = ClArray(logits.shape)
             _launch("cross_entropy_bwd", DX.size, X.buffer, Tg.buffer, LSE.buffer,
-                    G.buffer, DX.buffer, V, DX.size, 1.0 / N)
+                    G.buffer, DX.buffer, V, DX.size, g_stride, inv_n)
             _accum(logits, DX)
 
     out._backward = _bw

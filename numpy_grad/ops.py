@@ -310,6 +310,11 @@ def check_target_shape(logits_shape: tuple, targets: np.ndarray, what: str = "cr
                          f"{want} (logits {tuple(logits_shape)})")
 
 
+def check_reduction(reduction: str):
+    if reduction not in ("mean", "none"):
+        raise ValueError(f"cross_entropy: reduction must be 'mean' or 'none', got {reduction!r}")
+
+
 @on_device("embedding")
 def embedding(table: Tensor, indices: np.ndarray) -> Tensor:
     """Gather rows of `table` by `indices`. Backward scatter-adds."""
@@ -327,11 +332,14 @@ def embedding(table: Tensor, indices: np.ndarray) -> Tensor:
 
 
 @on_device("cross_entropy")
-def cross_entropy_loss(logits: Tensor, targets: np.ndarray) -> Tensor:
-    """Mean cross-entropy across the leading dim. logits: (..., V), targets: (...,) ints.
+def cross_entropy_loss(logits: Tensor, targets: np.ndarray, reduction: str = "mean") -> Tensor:
+    """Cross-entropy. logits: (..., V), targets: (...,) ints with exactly logits.shape[:-1].
 
-    Computed as logsumexp - logits[target] in a numerically stable way, then averaged.
+    Computed as logsumexp - logits[target] in a numerically stable way.
+    reduction="mean" (default) averages to a scalar; "none" returns the
+    per-position losses with targets' shape, for weighting by the caller.
     """
+    check_reduction(reduction)
     targets = np.asarray(targets, dtype=np.int64)
     check_target_shape(logits.data.shape, targets)
     flat_logits = logits.data.reshape(-1, logits.data.shape[-1])
@@ -341,9 +349,11 @@ def cross_entropy_loss(logits: Tensor, targets: np.ndarray) -> Tensor:
 
     shifted = flat_logits - flat_logits.max(axis=-1, keepdims=True)
     log_probs = shifted - np.log(np.exp(shifted).sum(axis=-1, keepdims=True))
-    loss_val = -log_probs[np.arange(N), flat_targets].mean()
-
-    out = Tensor(loss_val, _parents=(logits,))
+    row_loss = -log_probs[np.arange(N), flat_targets]
+    if reduction == "none":
+        out = Tensor(row_loss.reshape(targets.shape), _parents=(logits,))
+    else:
+        out = Tensor(row_loss.mean(), _parents=(logits,))
 
     # cache softmax probs for backward
     probs = np.exp(log_probs)
@@ -351,7 +361,10 @@ def cross_entropy_loss(logits: Tensor, targets: np.ndarray) -> Tensor:
     def _bw():
         g = probs.copy()
         g[np.arange(N), flat_targets] -= 1.0
-        g = g / N * out.grad
+        if reduction == "none":
+            g = g * np.asarray(out.grad).reshape(N, 1)
+        else:
+            g = g / N * out.grad
         _accum(logits, g.reshape(logits.shape))
 
     out._backward = _bw
