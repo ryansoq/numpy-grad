@@ -300,6 +300,16 @@ def _check_indices(idx: np.ndarray, n: int, what: str):
                          f"min {idx.min()}, max {idx.max()}")
 
 
+def check_target_shape(logits_shape: tuple, targets: np.ndarray, what: str = "cross_entropy"):
+    """targets must have exactly logits.shape[:-1]. A (1,) or flattened target
+    would otherwise broadcast through the fancy index and give a wrong loss."""
+    want = tuple(logits_shape[:-1])
+    got = tuple(np.shape(targets))
+    if got != want:
+        raise ValueError(f"{what}: targets shape {got} must equal logits shape[:-1] "
+                         f"{want} (logits {tuple(logits_shape)})")
+
+
 @on_device("embedding")
 def embedding(table: Tensor, indices: np.ndarray) -> Tensor:
     """Gather rows of `table` by `indices`. Backward scatter-adds."""
@@ -323,6 +333,7 @@ def cross_entropy_loss(logits: Tensor, targets: np.ndarray) -> Tensor:
     Computed as logsumexp - logits[target] in a numerically stable way, then averaged.
     """
     targets = np.asarray(targets, dtype=np.int64)
+    check_target_shape(logits.data.shape, targets)
     flat_logits = logits.data.reshape(-1, logits.data.shape[-1])
     flat_targets = targets.reshape(-1)
     N, V = flat_logits.shape

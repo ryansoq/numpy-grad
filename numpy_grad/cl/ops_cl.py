@@ -521,7 +521,10 @@ def masked_fill(a, mask, value):
 def cross_entropy(logits, targets):
     V = logits.shape[-1]
     N = logits.data.size // max(V, 1)
-    t = np.asarray(targets).reshape(-1)
+    from ..ops import check_target_shape
+    targets = np.asarray(targets)
+    check_target_shape(logits.shape, targets)       # same rule as NumPy, host-side only
+    t = targets.reshape(-1)
     if t.size != N or not _valid_indices(t, V):
         return NotImplemented
     Tg = device.upload_int(t)          # the batch's targets: one upload
