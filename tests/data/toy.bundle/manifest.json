@@ -1,0 +1,69 @@
+{
+  "format": "ng-bundle",
+  "format_version": 1,
+  "name": "toy",
+  "dtype": "float32",
+  "inputs": [
+    {
+      "id": "x0",
+      "shape": [
+        2,
+        5
+      ],
+      "dtype": "int64"
+    },
+    {
+      "id": "x1",
+      "shape": [
+        2,
+        5,
+        8
+      ],
+      "dtype": "float32"
+    },
+    {
+      "id": "x2",
+      "shape": [
+        2,
+        5
+      ],
+      "dtype": "int64"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "t26",
+      "shape": [
+        2,
+        3,
+        5
+      ],
+      "dtype": "float32"
+    },
+    {
+      "id": "t27",
+      "shape": [
+        2,
+        1,
+        1,
+        4
+      ],
+      "dtype": "float32"
+    },
+    {
+      "id": "t8",
+      "shape": [],
+      "dtype": "float32"
+    }
+  ],
+  "files": {
+    "graph.json": {
+      "sha256": "727b72f96ea16c601c89e772d2e65e128ec224b854b1b0af81fbc1b372493166",
+      "bytes": 3365
+    },
+    "weights.npz": {
+      "sha256": "2fd6cef4640c1cc4ce61e77dc67aa2b7d7df825136b8148f6937263e769bcbf6",
+      "bytes": 2932
+    }
+  }
+}
